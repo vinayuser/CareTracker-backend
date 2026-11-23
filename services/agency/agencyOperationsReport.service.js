@@ -1,6 +1,11 @@
 const Model = require('../../models');
-
-const OVERTIME_HOURS = 40;
+const {
+  DEFAULT_REGULAR_WEEKLY_HOURS,
+  normalizeRegularWeeklyHours,
+  normalizeMoneyRate,
+  overtimeAcrossWeeks,
+  withOvertimePay,
+} = require('../../common/caregiverOvertime');
 
 const CATALOG = [
   { key: 'active-clients', group: 'Clients', title: 'Active Clients', description: 'Current clients receiving services' },
@@ -306,38 +311,74 @@ async function caregiverOvertime(agencyId, from, to) {
     agencyId,
     scheduledDate: { $gte: from, $lte: to },
     status: { $in: ['Completed', 'InProgress', 'Late', 'Exception'] },
-  }).select('caregiverName caregiverAccountId billableMinutes checkInAt checkOutAt scheduledStartAt scheduledEndAt hourlyRateSnapshot').lean();
+  }).select('caregiverName caregiverAccountId scheduledDate billableMinutes checkInAt checkOutAt scheduledStartAt scheduledEndAt hourlyRateSnapshot').lean();
+
+  const caregiverIds = [...new Set(visits.map((visit) => String(visit.caregiverAccountId || '')).filter(Boolean))];
+  const accounts = caregiverIds.length
+    ? await Model.AgencyAccountModel.find({ _id: { $in: caregiverIds } })
+      .select('fullName regularWeeklyHours hourlyPayRate overtimeExtraPerHour')
+      .lean()
+    : [];
+  const accountMap = new Map(accounts.map((account) => [String(account._id), account]));
+
   const byCaregiver = new Map();
   visits.forEach((visit) => {
-    const key = String(visit.caregiverAccountId);
-    const current = byCaregiver.get(key) || { name: visit.caregiverName, hours: 0, rate: visit.hourlyRateSnapshot || 0 };
-    const hours = visit.billableMinutes
-      ? Math.round((visit.billableMinutes / 60) * 100) / 100
-      : hoursBetween(visit.checkInAt || visit.scheduledStartAt, visit.checkOutAt || visit.scheduledEndAt);
-    current.hours = Math.round((current.hours + hours) * 100) / 100;
-    if (visit.hourlyRateSnapshot) current.rate = visit.hourlyRateSnapshot;
+    const key = String(visit.caregiverAccountId || '');
+    if (!key) return;
+    const current = byCaregiver.get(key) || {
+      name: visit.caregiverName,
+      visits: [],
+    };
+    current.visits.push(visit);
+    if (visit.caregiverName) current.name = visit.caregiverName;
     byCaregiver.set(key, current);
   });
-  const rows = [...byCaregiver.values()]
-    .filter((item) => item.hours > OVERTIME_HOURS)
-    .map((item) => {
-      const extra = Math.round((item.hours - OVERTIME_HOURS) * 100) / 100;
+
+  const hoursForVisit = (visit) => (
+    visit.billableMinutes
+      ? Math.round((visit.billableMinutes / 60) * 100) / 100
+      : hoursBetween(visit.checkInAt || visit.scheduledStartAt, visit.checkOutAt || visit.scheduledEndAt)
+  );
+
+  const rows = [...byCaregiver.entries()]
+    .map(([id, item]) => {
+      const account = accountMap.get(id);
+      const limit = normalizeRegularWeeklyHours(account?.regularWeeklyHours ?? DEFAULT_REGULAR_WEEKLY_HOURS);
+      const hourlyPayRate = normalizeMoneyRate(account?.hourlyPayRate);
+      const overtimeExtraPerHour = normalizeMoneyRate(account?.overtimeExtraPerHour);
+      const ot = withOvertimePay(
+        overtimeAcrossWeeks(item.visits, hoursForVisit, limit),
+        hourlyPayRate,
+        overtimeExtraPerHour,
+      );
       return {
-        name: item.name,
-        hours: item.hours,
-        overtime: extra,
-        extraCost: item.rate ? money(extra * item.rate) : 'Pay rate not on file',
+        name: account?.fullName || item.name || 'Caregiver',
+        limit,
+        hours: ot.totalHours,
+        regular: ot.regularHours,
+        overtime: ot.overtimeHours,
+        payRate: hourlyPayRate,
+        otExtra: overtimeExtraPerHour,
+        extraCost: ot.overtimeExtraPay,
+        otPay: ot.overtimePay,
       };
-    });
+    })
+    .filter((item) => item.overtime > 0);
+
   return {
     columns: [
       { key: 'name', label: 'Caregiver' },
+      { key: 'limit', label: 'Weekly limit' },
       { key: 'hours', label: 'Hours' },
-      { key: 'overtime', label: `Over ${OVERTIME_HOURS}h` },
-      { key: 'extraCost', label: 'Extra cost' },
+      { key: 'regular', label: 'Regular' },
+      { key: 'overtime', label: 'Overtime' },
+      { key: 'payRate', label: 'Hourly pay' },
+      { key: 'otExtra', label: 'OT extra $/hr' },
+      { key: 'extraCost', label: 'OT extra pay' },
+      { key: 'otPay', label: 'OT total pay' },
     ],
     rows,
-    note: `Overtime is hours above ${OVERTIME_HOURS} in the selected period. Extra cost uses the visit billing rate when a caregiver pay rate is not stored.`,
+    note: 'Overtime is hours above each caregiver’s weekly limit (Mon–Sun). OT extra pay = OT hours × OT extra $/hr. OT total pay = OT hours × (hourly pay + OT extra).',
   };
 }
 

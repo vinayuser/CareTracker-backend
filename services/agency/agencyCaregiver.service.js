@@ -9,6 +9,32 @@ const {
 } = require('../../common/emailAvailability');
 const { sendCandidateCustomEmail } = require('../common/mail.service');
 const NotificationService = require('../common/notification.service');
+const {
+  DEFAULT_REGULAR_WEEKLY_HOURS,
+  normalizeRegularWeeklyHours,
+  normalizeMoneyRate,
+  weekStartKey,
+  overtimeAcrossWeeks,
+  withOvertimePay,
+} = require('../../common/caregiverOvertime');
+
+function currentWeekKeys() {
+  const today = new Date().toISOString().slice(0, 10);
+  const from = weekStartKey(today);
+  const start = new Date(`${from}T00:00:00.000Z`);
+  start.setUTCDate(start.getUTCDate() + 6);
+  return { from, to: start.toISOString().slice(0, 10) };
+}
+
+function visitWorkedHours(visit) {
+  const minutes = Number(visit.billableMinutes || 0);
+  if (minutes > 0) return minutes / 60;
+  if (visit.checkInAt && visit.checkOutAt) {
+    const ms = new Date(visit.checkOutAt) - new Date(visit.checkInAt);
+    if (ms > 0) return ms / 3600000;
+  }
+  return 0;
+}
 
 const getAgencyAccount = (req) => req.agency_owner || req.hr;
 
@@ -167,6 +193,37 @@ const formatCaregiver = async (account, agencyId, agencyName = '') => {
   }
   client.clients = assignedClients.filter((row) => row.name);
 
+  client.regularWeeklyHours = normalizeRegularWeeklyHours(account.regularWeeklyHours);
+  client.hourlyPayRate = normalizeMoneyRate(account.hourlyPayRate);
+  client.overtimeExtraPerHour = normalizeMoneyRate(account.overtimeExtraPerHour);
+
+  return client;
+};
+
+const attachWeekHours = async (client, account, agencyId) => {
+  if (!client || !account) return client;
+  const limit = normalizeRegularWeeklyHours(account.regularWeeklyHours);
+  const hourlyPayRate = normalizeMoneyRate(account.hourlyPayRate);
+  const overtimeExtraPerHour = normalizeMoneyRate(account.overtimeExtraPerHour);
+  client.regularWeeklyHours = limit;
+  client.hourlyPayRate = hourlyPayRate;
+  client.overtimeExtraPerHour = overtimeExtraPerHour;
+  const { from, to } = currentWeekKeys();
+  const weekVisits = await Model.VisitModel.find({
+    agencyId,
+    caregiverAccountId: account._id,
+    scheduledDate: { $gte: from, $lte: to },
+    status: { $in: ['Completed', 'InProgress', 'Late', 'Exception'] },
+  }).select('scheduledDate billableMinutes checkInAt checkOutAt status').lean();
+  client.weekHours = {
+    from,
+    to,
+    ...withOvertimePay(
+      overtimeAcrossWeeks(weekVisits, visitWorkedHours, limit),
+      hourlyPayRate,
+      overtimeExtraPerHour,
+    ),
+  };
   return client;
 };
 
@@ -208,7 +265,8 @@ const getById = async (req, id) => {
   const agencyId = getAgencyId(req);
   const account = await Model.AgencyAccountModel.findOne({ _id: id, agencyId, role: 'CAREGIVER' });
   if (!account) throw new Error(constants.MESSAGE.CAREGIVER.NOT_FOUND);
-  return formatCaregiver(account, agencyId);
+  const client = await formatCaregiver(account, agencyId);
+  return attachWeekHours(client, account, agencyId);
 };
 
 const setPassword = async (req, id, password) => {
@@ -266,6 +324,35 @@ const update = async (req, id, payload) => {
   if (payload.employeeId !== undefined) account.employeeId = payload.employeeId;
   if (payload.dateOfBirth !== undefined) account.dateOfBirth = payload.dateOfBirth;
   if (payload.status !== undefined) account.status = payload.status;
+  if (payload.regularWeeklyHours !== undefined) {
+    const raw = Number(payload.regularWeeklyHours);
+    if (!Number.isFinite(raw) || raw <= 0) {
+      const error = new Error('Regular weekly hours must be greater than 0');
+      error.statusCode = 400;
+      throw error;
+    }
+    account.regularWeeklyHours = normalizeRegularWeeklyHours(raw);
+  } else if (account.regularWeeklyHours == null) {
+    account.regularWeeklyHours = DEFAULT_REGULAR_WEEKLY_HOURS;
+  }
+  if (payload.hourlyPayRate !== undefined) {
+    const raw = Number(payload.hourlyPayRate);
+    if (!Number.isFinite(raw) || raw < 0) {
+      const error = new Error('Hourly pay rate cannot be negative');
+      error.statusCode = 400;
+      throw error;
+    }
+    account.hourlyPayRate = normalizeMoneyRate(raw);
+  }
+  if (payload.overtimeExtraPerHour !== undefined) {
+    const raw = Number(payload.overtimeExtraPerHour);
+    if (!Number.isFinite(raw) || raw < 0) {
+      const error = new Error('Overtime extra per hour cannot be negative');
+      error.statusCode = 400;
+      throw error;
+    }
+    account.overtimeExtraPerHour = normalizeMoneyRate(raw);
+  }
 
   const nextPicPath = resolveProfilePicPath(payload.profilePic, 'caregivers');
   if (nextPicPath !== null) {
@@ -280,7 +367,8 @@ const update = async (req, id, payload) => {
   }
 
   await account.save();
-  return formatCaregiver(account, agencyId);
+  const client = await formatCaregiver(account, agencyId);
+  return attachWeekHours(client, account, agencyId);
 };
 
 const updateStatus = async (req, id, status) => {

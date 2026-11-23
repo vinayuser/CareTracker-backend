@@ -3098,10 +3098,30 @@ const getCaregiverDashboard = async (req) => {
   const weekMinutesWorked = weekVisits.reduce((sum, v) => sum + workedVisitMinutes(v), 0);
   const weekMinutesScheduled = weekVisits.reduce((sum, v) => sum + overviewVisitMinutes(v), 0);
 
-  const goalHours = 40;
+  const {
+    normalizeRegularWeeklyHours,
+    normalizeMoneyRate,
+    splitHours,
+    withOvertimePay,
+  } = require('../../common/caregiverOvertime');
+
+  const accountDoc = await Model.AgencyAccountModel.findById(caregiverId)
+    .select('regularWeeklyHours hourlyPayRate overtimeExtraPerHour')
+    .lean();
+  const goalHours = normalizeRegularWeeklyHours(
+    accountDoc?.regularWeeklyHours ?? caregiver?.regularWeeklyHours,
+  );
+  const hourlyPayRate = normalizeMoneyRate(
+    accountDoc?.hourlyPayRate ?? caregiver?.hourlyPayRate,
+  );
+  const overtimeExtraPerHour = normalizeMoneyRate(
+    accountDoc?.overtimeExtraPerHour ?? caregiver?.overtimeExtraPerHour,
+  );
+
   // Hours This Week KPI = time actually worked (clocked), not remaining scheduled load
   const hoursCurrent = weekMinutesWorked / 60;
   const hoursPercent = Math.min(100, Math.round((hoursCurrent / goalHours) * 100));
+  const weekOt = withOvertimePay(splitHours(hoursCurrent, goalHours), hourlyPayRate, overtimeExtraPerHour);
 
   const weekClassified = summarizeVisits(weekVisits);
   const complianceDenom = weekClassified.verified + weekClassified.exceptions + weekClassified.missed;
@@ -3112,10 +3132,13 @@ const getCaregiverDashboard = async (req) => {
   const rateSamples = weekVisits
     .map((v) => Number(v.hourlyRateSnapshot))
     .filter((r) => Number.isFinite(r) && r > 0);
-  const hourlyRate = rateSamples.length
+  const visitBillingRate = rateSamples.length
     ? Math.round((rateSamples.reduce((a, b) => a + b, 0) / rateSamples.length) * 100) / 100
     : (Number(caregiver.hourlyRate) || 25);
-  const estimatedPay = (weekMinutesWorked / 60) * hourlyRate;
+  const payRate = hourlyPayRate > 0 ? hourlyPayRate : visitBillingRate;
+  const payOt = withOvertimePay(splitHours(hoursCurrent, goalHours), payRate, overtimeExtraPerHour);
+  const regularPay = Math.round(payOt.regularHours * payRate * 100) / 100;
+  const estimatedPay = Math.round((regularPay + payOt.overtimePay) * 100) / 100;
 
   const dayLabels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   const weeklyHours = dayLabels.map((day, idx) => {
@@ -3264,11 +3287,20 @@ const getCaregiverDashboard = async (req) => {
         goal: `${goalHours}h`,
         goal_hours: goalHours,
         percent: hoursPercent,
+        regular_hours: weekOt.regularHours,
+        overtime_hours: weekOt.overtimeHours,
+        overtime_extra_per_hour: overtimeExtraPerHour,
+        hourly_pay_rate: payRate,
       },
       upcoming_pay: {
         amount: `$${estimatedPay.toFixed(2)}`,
         pay_date: 'Est. from hours',
-        note: `Based on ${formatDurationLabel(weekMinutesWorked)} worked @ $${hourlyRate}/hr`,
+        note: weekOt.overtimeHours > 0
+          ? `${formatDurationLabel(weekMinutesWorked)} worked · ${weekOt.regularHours}h reg + ${weekOt.overtimeHours}h OT @ $${payRate}/hr${overtimeExtraPerHour ? ` (+$${overtimeExtraPerHour}/OT hr)` : ''}`
+          : `Based on ${formatDurationLabel(weekMinutesWorked)} worked @ $${payRate}/hr`,
+        regular_pay: regularPay,
+        overtime_pay: payOt.overtimePay,
+        overtime_extra_pay: payOt.overtimeExtraPay,
       },
       evv_compliance: {
         percent: compliancePct,
@@ -3294,6 +3326,11 @@ const getCaregiverDashboard = async (req) => {
       scheduled_hours: formatDurationLabel(weekMinutesScheduled),
       total_visits: weekVisits.filter((v) => v.status !== 'Cancelled').length,
       completed_visits: weekCompleted,
+      regular_hours: weekOt.regularHours,
+      overtime_hours: weekOt.overtimeHours,
+      overtime_extra_per_hour: overtimeExtraPerHour,
+      overtime_pay: payOt.overtimePay,
+      overtime_extra_pay: payOt.overtimeExtraPay,
     },
     enrollment: {
       total: enrollments.length,

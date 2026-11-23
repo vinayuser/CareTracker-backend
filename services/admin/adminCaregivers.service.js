@@ -7,6 +7,32 @@ const { assertLoginIdentifiersAvailable } = require('../../common/emailAvailabil
 const { notArchivedFilter } = require('../../common/agencyVisibility');
 const { CARE_OVERVIEW_CATEGORIES } = require('../../common/carePlanConstants');
 const AgencyCaregiverService = require('../agency/agencyCaregiver.service');
+const {
+  DEFAULT_REGULAR_WEEKLY_HOURS,
+  normalizeRegularWeeklyHours,
+  normalizeMoneyRate,
+  weekStartKey,
+  overtimeAcrossWeeks,
+  withOvertimePay,
+} = require('../../common/caregiverOvertime');
+
+function currentWeekKeys() {
+  const today = new Date().toISOString().slice(0, 10);
+  const from = weekStartKey(today);
+  const start = new Date(`${from}T00:00:00.000Z`);
+  start.setUTCDate(start.getUTCDate() + 6);
+  return { from, to: start.toISOString().slice(0, 10) };
+}
+
+function visitWorkedHours(visit) {
+  const minutes = Number(visit.billableMinutes || 0);
+  if (minutes > 0) return minutes / 60;
+  if (visit.checkInAt && visit.checkOutAt) {
+    const ms = new Date(visit.checkOutAt) - new Date(visit.checkInAt);
+    if (ms > 0) return ms / 3600000;
+  }
+  return 0;
+}
 
 const toOid = (value) => {
   if (!value) return null;
@@ -183,7 +209,7 @@ const getCaregivers = async (query = {}) => {
   const [total, rows] = await Promise.all([
     Model.AgencyAccountModel.countDocuments(filter),
     Model.AgencyAccountModel.find(filter)
-      .select('fullName email phone status agencyId profilePicPath employeeId candidateId userId dateOfBirth createdAt')
+      .select('fullName email phone status agencyId profilePicPath employeeId candidateId userId dateOfBirth regularWeeklyHours hourlyPayRate overtimeExtraPerHour createdAt')
       .sort({ createdAt: -1 })
       .skip((page - 1) * limit)
       .limit(limit)
@@ -264,6 +290,9 @@ const getCaregivers = async (query = {}) => {
       userId: row.userId || '',
       employeeId: row.employeeId || '',
       dateOfBirth: row.dateOfBirth || '',
+      regularWeeklyHours: normalizeRegularWeeklyHours(row.regularWeeklyHours),
+      hourlyPayRate: normalizeMoneyRate(row.hourlyPayRate),
+      overtimeExtraPerHour: normalizeMoneyRate(row.overtimeExtraPerHour),
       status: row.status || 'Pending',
       profilePic,
       createdAt: row.createdAt || null,
@@ -471,6 +500,26 @@ const getOverview = async (id, req) => {
   }
   if (next && next.rawStatus === 'Scheduled') next.status = 'Confirmed';
 
+  const limit = normalizeRegularWeeklyHours(account.regularWeeklyHours);
+  const hourlyPayRate = normalizeMoneyRate(account.hourlyPayRate);
+  const overtimeExtraPerHour = normalizeMoneyRate(account.overtimeExtraPerHour);
+  const week = currentWeekKeys();
+  const weekVisits = await Model.VisitModel.find({
+    agencyId: account.agencyId,
+    caregiverAccountId: account._id,
+    scheduledDate: { $gte: week.from, $lte: week.to },
+    status: { $in: ['Completed', 'InProgress', 'Late', 'Exception'] },
+  }).select('scheduledDate billableMinutes checkInAt checkOutAt status').lean();
+  const weekHours = {
+    from: week.from,
+    to: week.to,
+    ...withOvertimePay(
+      overtimeAcrossWeeks(weekVisits, visitWorkedHours, limit),
+      hourlyPayRate,
+      overtimeExtraPerHour,
+    ),
+  };
+
   return {
     caregiver: {
       id: String(account._id),
@@ -481,6 +530,10 @@ const getOverview = async (id, req) => {
       userId: account.userId || '',
       employeeId: account.employeeId || '',
       dateOfBirth: account.dateOfBirth || '',
+      regularWeeklyHours: limit,
+      hourlyPayRate,
+      overtimeExtraPerHour,
+      weekHours,
       caregiverCode: caregiverCode(account),
       agencyId: String(account.agencyId || ''),
       agencyName: agency?.name || '—',
@@ -566,6 +619,35 @@ const updateCaregiver = async (id, payload = {}, req) => {
   if (payload.phone !== undefined) account.phone = String(payload.phone || '').trim();
   if (payload.employeeId !== undefined) account.employeeId = String(payload.employeeId || '').trim();
   if (payload.dateOfBirth !== undefined) account.dateOfBirth = String(payload.dateOfBirth || '').trim();
+  if (payload.regularWeeklyHours !== undefined) {
+    const raw = Number(payload.regularWeeklyHours);
+    if (!Number.isFinite(raw) || raw <= 0) {
+      const err = new Error('Regular weekly hours must be greater than 0');
+      err.statusCode = 400;
+      throw err;
+    }
+    account.regularWeeklyHours = normalizeRegularWeeklyHours(raw);
+  } else if (account.regularWeeklyHours == null) {
+    account.regularWeeklyHours = DEFAULT_REGULAR_WEEKLY_HOURS;
+  }
+  if (payload.hourlyPayRate !== undefined) {
+    const raw = Number(payload.hourlyPayRate);
+    if (!Number.isFinite(raw) || raw < 0) {
+      const err = new Error('Hourly pay rate cannot be negative');
+      err.statusCode = 400;
+      throw err;
+    }
+    account.hourlyPayRate = normalizeMoneyRate(raw);
+  }
+  if (payload.overtimeExtraPerHour !== undefined) {
+    const raw = Number(payload.overtimeExtraPerHour);
+    if (!Number.isFinite(raw) || raw < 0) {
+      const err = new Error('Overtime extra per hour cannot be negative');
+      err.statusCode = 400;
+      throw err;
+    }
+    account.overtimeExtraPerHour = normalizeMoneyRate(raw);
+  }
   if (payload.status !== undefined && payload.status !== account.status) {
     account.status = payload.status;
     if (payload.status === 'Inactive') {

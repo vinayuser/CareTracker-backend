@@ -25,6 +25,12 @@ const AgencyAccountSchema = new mongoose.Schema(
     clientId: { type: mongoose.Schema.Types.ObjectId, ref: 'Client' },
     sourceJobPostId: { type: mongoose.Schema.Types.ObjectId, ref: 'JobPost' },
     employeeId: { type: String, default: '' },
+    /** Regular hours per week before overtime starts (set by agency at hire / profile). */
+    regularWeeklyHours: { type: Number, default: 40 },
+    /** Caregiver base hourly pay (agency payroll rate). */
+    hourlyPayRate: { type: Number, default: 0 },
+    /** Fixed extra dollars per overtime hour on top of hourlyPayRate (e.g. 5 = +$5/hr OT). */
+    overtimeExtraPerHour: { type: Number, default: 0 },
     phone: { type: String, default: '' },
     dateOfBirth: { type: String, default: '' },
     profilePicPath: { type: String, default: '' },

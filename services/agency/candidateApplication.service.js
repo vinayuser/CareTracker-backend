@@ -462,6 +462,7 @@ const transferHiredApplicationToCaregiver = async (req, app, job) => {
       dateOfBirth: candidate.dateOfBirth
         ? new Date(candidate.dateOfBirth).toISOString().slice(0, 10)
         : '',
+      regularWeeklyHours: 40,
       password: 'placeholder',
     });
     await caregiverAccount.setPassword(tempPassword);

@@ -1,6 +1,12 @@
 const mongoose = require('mongoose');
 const Model = require('../../models/index');
 const { notArchivedFilter } = require('../../common/agencyVisibility');
+const {
+  overtimeAcrossWeeks,
+  normalizeRegularWeeklyHours,
+  normalizeMoneyRate,
+  withOvertimePay,
+} = require('../../common/caregiverOvertime');
 
 const toOid = (value) => {
   if (!value) return null;
@@ -76,17 +82,21 @@ const formatClock24 = (value, timeZone = 'America/New_York') => {
 
 const round2 = (n) => Math.round(Number(n || 0) * 100) / 100;
 
+/** Worked hours = clock-out − clock-in only. No schedule duration. */
 const visitHours = (visit) => {
-  const minutes = Number(visit.billableMinutes || 0);
-  if (minutes > 0) return minutes / 60;
-  const seconds = Number(visit.billableSeconds || 0);
-  if (seconds > 0) return seconds / 3600;
-  if (visit.checkInAt && visit.checkOutAt) {
-    const ms = new Date(visit.checkOutAt).getTime() - new Date(visit.checkInAt).getTime();
-    if (ms > 0) return ms / 3600000;
-  }
-  return 0;
+  if (!visit?.checkInAt || !visit?.checkOutAt) return 0;
+  const ms = new Date(visit.checkOutAt).getTime() - new Date(visit.checkInAt).getTime();
+  if (!Number.isFinite(ms) || ms <= 0) return 0;
+  return ms / 3600000;
 };
+
+/** Payable on time card: must be clocked AND EVV agency-approved. */
+const isPayableVisit = (visit) => (
+  visit?.approvalStatus === 'Approved'
+  && visit?.checkInAt
+  && visit?.checkOutAt
+  && visitHours(visit) > 0
+);
 
 const visitRate = (visit, rateMap = {}) => {
   const snapshot = Number(visit.hourlyRateSnapshot);
@@ -152,6 +162,8 @@ const visitScope = async (query) => {
     agencyIds = agencyMap[String(selectedId)] ? [selectedId] : [];
   }
   const caregiverId = toOid(query.caregiverAccountId);
+  // List all non-cancelled visits in range (so caregivers still appear).
+  // Paid hours are filtered later to clocked + EVV-approved only.
   const match = agencyIds.length
     ? {
       agencyId: { $in: agencyIds },
@@ -171,7 +183,7 @@ const visitScope = async (query) => {
   };
 };
 
-const VISIT_FIELDS = 'agencyId carePlanId caregiverAccountId caregiverName address timezone scheduledDate scheduledStartAt scheduledEndAt checkInAt checkOutAt billableMinutes billableSeconds hourlyRateSnapshot amountSnapshot status clientName visitCode serviceArea';
+const VISIT_FIELDS = 'agencyId carePlanId caregiverAccountId caregiverName address timezone scheduledDate scheduledStartAt scheduledEndAt checkInAt checkOutAt billableMinutes billableSeconds hourlyRateSnapshot amountSnapshot status approvalStatus clientName visitCode serviceArea';
 
 const loadVisits = async (query, extraMatch = {}) => {
   const scope = await visitScope(query);
@@ -326,7 +338,7 @@ const buildRows = async (loaded) => {
   const accountIds = [...byCaregiver.keys()].filter((id) => mongoose.Types.ObjectId.isValid(id));
   const accounts = accountIds.length
     ? await Model.AgencyAccountModel.find({ _id: { $in: accountIds } })
-      .select('fullName employeeId candidateId agencyId')
+      .select('fullName employeeId candidateId agencyId regularWeeklyHours hourlyPayRate overtimeExtraPerHour')
       .lean()
     : [];
   const accountMap = Object.fromEntries(accounts.map((account) => [String(account._id), account]));
@@ -342,39 +354,53 @@ const buildRows = async (loaded) => {
     const candidate = candidateMap[String(account.candidateId || '')] || null;
     const name = account.fullName || caregiverVisits[0]?.caregiverName || 'Caregiver';
     const address = caregiverVisits.find((visit) => visit.address)?.address || '';
-    const dayMap = Object.fromEntries(dayKeys.map((key) => [key, { in: '', out: '', hours: 0, amount: 0 }]));
+    const dayMap = Object.fromEntries(dayKeys.map((key) => [key, {
+      in: '', out: '', hours: 0, amount: 0, approved: false, clocked: false,
+    }]));
     const shiftCounts = new Map();
-    let totalHours = 0;
-    let totalAmount = 0;
+    let billingAmount = 0;
     let firstIn = null;
     let lastOut = null;
+    const payableVisits = caregiverVisits.filter(isPayableVisit);
 
     caregiverVisits.forEach((visit) => {
       const tz = visit.timezone || 'America/New_York';
-      const hours = visitHours(visit);
-      const amount = visitPay(visit, hours, rateMap);
-      totalHours += hours;
-      totalAmount += amount;
-      const start = formatClock12(visit.scheduledStartAt, tz);
-      const end = formatClock12(visit.scheduledEndAt, tz);
-      if (start && end) {
-        const label = `${start}|${end}`;
-        shiftCounts.set(label, (shiftCounts.get(label) || 0) + 1);
+      const clocked = Boolean(visit.checkInAt && visit.checkOutAt);
+      const payable = isPayableVisit(visit);
+      const hours = clocked ? visitHours(visit) : 0;
+      const amount = payable ? visitPay(visit, hours, rateMap) : 0;
+      if (payable) billingAmount += amount;
+
+      if (clocked) {
+        const clockedStart = formatClock12(visit.checkInAt, tz);
+        const clockedEnd = formatClock12(visit.checkOutAt, tz);
+        if (clockedStart && clockedEnd) {
+          const label = `${clockedStart}|${clockedEnd}`;
+          shiftCounts.set(label, (shiftCounts.get(label) || 0) + 1);
+        }
+        if (!firstIn || new Date(visit.checkInAt) < new Date(firstIn.at)) {
+          firstIn = { at: visit.checkInAt, tz };
+        }
+        if (!lastOut || new Date(visit.checkOutAt) > new Date(lastOut.at)) {
+          lastOut = { at: visit.checkOutAt, tz };
+        }
       }
-      if (visit.checkInAt && (!firstIn || new Date(visit.checkInAt) < new Date(firstIn.at))) {
-        firstIn = { at: visit.checkInAt, tz };
-      }
-      if (visit.checkOutAt && (!lastOut || new Date(visit.checkOutAt) > new Date(lastOut.at))) {
-        lastOut = { at: visit.checkOutAt, tz };
-      }
+
       const slot = dayMap[visit.scheduledDate];
       if (!slot) return;
-      const clockIn = formatClock24(visit.checkInAt, tz);
-      const clockOut = formatClock24(visit.checkOutAt, tz);
-      if (clockIn && (!slot.in || clockIn < slot.in)) slot.in = clockIn;
-      if (clockOut && (!slot.out || clockOut > slot.out)) slot.out = clockOut;
-      slot.hours = round2(slot.hours + hours);
-      slot.amount = round2(slot.amount + amount);
+      if (clocked) {
+        const clockIn = formatClock24(visit.checkInAt, tz);
+        const clockOut = formatClock24(visit.checkOutAt, tz);
+        if (clockIn && (!slot.in || clockIn < slot.in)) slot.in = clockIn;
+        if (clockOut && (!slot.out || clockOut > slot.out)) slot.out = clockOut;
+        slot.clocked = true;
+        // Only approved clocked time adds to day worked hours / pay.
+        if (payable) {
+          slot.hours = round2(slot.hours + hours);
+          slot.amount = round2(slot.amount + amount);
+          slot.approved = true;
+        }
+      }
     });
 
     let shiftIn = '';
@@ -389,7 +415,21 @@ const buildRows = async (loaded) => {
     if (!shiftIn && firstIn) shiftIn = formatClock12(firstIn.at, firstIn.tz);
     if (!shiftOut && lastOut) shiftOut = formatClock12(lastOut.at, lastOut.tz);
 
+    const regularWeeklyHours = normalizeRegularWeeklyHours(account.regularWeeklyHours);
+    const hourlyPayRate = normalizeMoneyRate(account.hourlyPayRate);
+    const overtimeExtraPerHour = normalizeMoneyRate(account.overtimeExtraPerHour);
+    const ot = withOvertimePay(
+      overtimeAcrossWeeks(payableVisits, visitHours, regularWeeklyHours),
+      hourlyPayRate,
+      overtimeExtraPerHour,
+    );
+    const regularPay = round2(ot.regularHours * hourlyPayRate);
+    const payrollAmount = hourlyPayRate > 0
+      ? round2(regularPay + ot.overtimePay)
+      : round2(billingAmount);
     const agencyId = String(account.agencyId || caregiverVisits[0]?.agencyId || '');
+    const approvedCount = payableVisits.length;
+    const clockedCount = caregiverVisits.filter((visit) => visit.checkInAt && visit.checkOutAt).length;
     return {
       id,
       caregiverName: name,
@@ -401,8 +441,22 @@ const buildRows = async (loaded) => {
       shiftIn,
       shiftOut,
       days: dayMap,
-      totalHours: round2(totalHours),
-      totalAmount: round2(totalAmount),
+      totalHours: ot.totalHours,
+      regularWeeklyHours: ot.regularWeeklyHours,
+      regularHours: ot.regularHours,
+      overtimeHours: ot.overtimeHours,
+      hourlyPayRate: ot.hourlyPayRate,
+      overtimeExtraPerHour: ot.overtimeExtraPerHour,
+      overtimeExtraPay: ot.overtimeExtraPay,
+      overtimePay: ot.overtimePay,
+      regularPay,
+      totalAmount: payrollAmount,
+      billingAmount: round2(billingAmount),
+      approvalStatus: approvedCount && approvedCount === clockedCount
+        ? 'Approved'
+        : (approvedCount ? 'Partial' : (clockedCount ? 'Pending' : 'No clock')),
+      approvedVisits: approvedCount,
+      clockedVisits: clockedCount,
       visitCount: caregiverVisits.length,
     };
   });
@@ -428,15 +482,19 @@ const getList = async (query = {}) => {
     };
   }
 
-  const [paged, summary] = await Promise.all([
+  const [paged, allVisits] = await Promise.all([
     caregiverPage(scope.match, page, limit),
-    summaryTotals(scope.match, scope.agencyName),
+    Model.VisitModel.find(scope.match).select(VISIT_FIELDS).lean(),
   ]);
+  const summaryRows = await buildRows({ ...scope, visits: allVisits });
+  const summary = {
+    totalCaregivers: summaryRows.length,
+    totalHours: round2(summaryRows.reduce((sum, row) => sum + Number(row.totalHours || 0), 0)),
+    totalPay: round2(summaryRows.reduce((sum, row) => sum + Number(row.totalAmount || 0), 0)),
+    agencyName: scope.agencyName,
+  };
   const visits = paged.ids.length
-    ? await Model.VisitModel.find({
-      ...scope.match,
-      caregiverAccountId: { $in: paged.ids },
-    }).select(VISIT_FIELDS).lean()
+    ? allVisits.filter((visit) => paged.ids.some((id) => String(id) === String(visit.caregiverAccountId)))
     : [];
   const rows = await buildRows({ ...scope, visits });
   const order = new Map(paged.ids.map((id, index) => [String(id), index]));
@@ -448,7 +506,7 @@ const getList = async (query = {}) => {
     to: scope.to,
     days: scope.days,
     agencies: scope.agencies,
-    summary: { ...summary, totalCaregivers: paged.total },
+    summary,
     items: rows,
     pagination: {
       page: paged.page,
@@ -491,6 +549,7 @@ const getDetail = async (caregiverId, query = {}) => {
         clientName: visit.clientName || '—',
         service: visit.serviceArea || 'Visit',
         status: visit.status || '',
+        approvalStatus: visit.approvalStatus || 'None',
         scheduledIn: formatClock12(visit.scheduledStartAt, tz),
         scheduledOut: formatClock12(visit.scheduledEndAt, tz),
         clockIn: formatClock12(visit.checkInAt, tz),
@@ -523,6 +582,13 @@ const exportCsv = async (query = {}) => {
     'Out',
     ...loaded.days.flatMap((day) => [`${day.weekday} ${day.dateLabel} In`, `${day.weekday} ${day.dateLabel} Out`]),
     'Total Hours',
+    'Regular Hours',
+    'Overtime Hours',
+    'Weekly Limit',
+    'Hourly Pay',
+    'OT Extra $/hr',
+    'OT Extra Pay',
+    'OT Total Pay',
     'Total Amount',
   ];
   const lines = rows.map((row) => [
@@ -537,6 +603,13 @@ const exportCsv = async (query = {}) => {
       return [slot.in || '', slot.out || ''];
     }),
     row.totalHours.toFixed(2),
+    Number(row.regularHours || 0).toFixed(2),
+    Number(row.overtimeHours || 0).toFixed(2),
+    Number(row.regularWeeklyHours || 0).toFixed(2),
+    Number(row.hourlyPayRate || 0).toFixed(2),
+    Number(row.overtimeExtraPerHour || 0).toFixed(2),
+    Number(row.overtimeExtraPay || 0).toFixed(2),
+    Number(row.overtimePay || 0).toFixed(2),
     row.totalAmount.toFixed(2),
   ]);
   const csv = `\uFEFF${[headers, ...lines].map((line) => line.map(csvCell).join(',')).join('\n')}`;
