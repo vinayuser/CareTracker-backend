@@ -106,7 +106,7 @@ const formatAgencyUser = async (account) => {
     user.clientId = account.clientId ? String(account.clientId) : '';
     if (account.clientId) {
       const client = await Model.ClientModel.findById(account.clientId).select(
-        'firstName lastName preferredName clientCode status',
+        'firstName lastName preferredName clientCode status phone dateOfBirth',
       );
       if (client) {
         const display = `${client.firstName || ''} ${client.lastName || ''}`.trim();
@@ -114,6 +114,8 @@ const formatAgencyUser = async (account) => {
         user.preferredName = client.preferredName || '';
         user.clientCode = client.clientCode || '';
         user.clientStatus = client.status || '';
+        if (client.phone) user.phone = client.phone;
+        if (client.dateOfBirth) user.dateOfBirth = client.dateOfBirth;
       }
     }
   }
@@ -379,6 +381,26 @@ const updateProfile = async (req, payload = {}) => {
       if (payload.jobTitle !== undefined) hrStaff.jobTitle = String(payload.jobTitle || '').trim();
       if (payload.department !== undefined) hrStaff.department = String(payload.department || '').trim();
       await hrStaff.save();
+    }
+  }
+
+  // Keep linked Client record in sync — formatAgencyUser reads name/phone/DOB from ClientModel
+  if (account.role === 'CLIENT' && account.clientId) {
+    const client = await Model.ClientModel.findById(account.clientId._id || account.clientId);
+    if (client) {
+      if (payload.name !== undefined) {
+        const { firstName, lastName } = splitName(account.fullName);
+        client.firstName = firstName || client.firstName;
+        // lastName is required on ClientModel — keep previous if name was a single word
+        client.lastName = lastName || client.lastName || firstName || 'Client';
+      }
+      if (payload.phone !== undefined) {
+        client.phone = account.phone || '';
+      }
+      if (payload.dateOfBirth !== undefined) {
+        client.dateOfBirth = account.dateOfBirth || '';
+      }
+      await client.save();
     }
   }
 
