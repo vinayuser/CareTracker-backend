@@ -3318,6 +3318,7 @@ const getCaregiverDashboard = async (req) => {
     today_schedule,
     recent_visits,
     active_clock: activeClock || { clocked_in: false },
+    next_clock_in_visit_id: nextUpcoming ? String(nextUpcoming._id) : '',
     alerts: alerts.slice(0, 6),
     week: { from: weekFrom, to: weekTo, timezone: displayTz },
     weekly_hours: weeklyHours,

@@ -13,6 +13,9 @@ module.exports = {
     dateOfBirth: Joi.string().allow('').optional(),
     status: Joi.string().valid('Active', 'Pending', 'Inactive').optional(),
     profilePic: Joi.string().allow('').optional(),
+    regularWeeklyHours: Joi.number().positive().max(168).optional(),
+    hourlyPayRate: Joi.number().min(0).max(10000).optional(),
+    overtimeExtraPerHour: Joi.number().min(0).max(10000).optional(),
   }).min(1),
   updateStatus: Joi.object({
     status: Joi.string().valid('Active', 'Pending', 'Inactive').required(),
