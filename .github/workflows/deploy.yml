@@ -51,38 +51,28 @@ jobs:
             git checkout -B "${BRANCH}" "origin/${BRANCH}"
             git reset --hard "origin/${BRANCH}"
 
-            node <<'NODE'
-            const fs = require('fs');
-            const path = 'config/.env';
-            fs.mkdirSync('config', { recursive: true });
-            const text = fs.existsSync(path) ? fs.readFileSync(path, 'utf8') : '';
-            const lines = text.split(/\r?\n/);
-            const upsert = (key, value) => {
-              const v = String(value || '').trim();
-              if (!v) {
-                console.log(key + ' secret is empty — left unchanged');
-                return;
-              }
-              let found = false;
-              for (let i = 0; i < lines.length; i += 1) {
-                if (lines[i].startsWith(key + '=')) {
-                  lines[i] = key + '=' + v;
-                  found = true;
-                  break;
-                }
-              }
-              if (!found) {
-                if (lines.length && lines[lines.length - 1] !== '') lines.push('');
-                lines.push(key + '=' + v);
-              }
-              console.log(key + ' synced into config/.env');
-            };
-            upsert('EXPO_ACCESS_TOKEN', process.env.EXPO_ACCESS_TOKEN);
-            upsert('STRIPE_SECRET_KEY', process.env.STRIPE_SECRET_KEY);
-            upsert('STRIPE_PUBLISHABLE_KEY', process.env.STRIPE_PUBLISHABLE_KEY || process.env.VITE_STRIPE_PUBLISHABLE_KEY);
-            upsert('PAYMENT_REMINDER_ENABLED', 'true');
-            fs.writeFileSync(path, lines.join('\n').replace(/\n+$/, '\n'));
-            NODE
+            mkdir -p config
+            ENV_FILE="config/.env"
+            touch "$ENV_FILE"
+            upsert_env() {
+              KEY="$1"
+              VAL="$2"
+              if [ -z "$VAL" ]; then
+                echo "${KEY} secret is empty — left unchanged"
+                return 0
+              fi
+              if grep -q "^${KEY}=" "$ENV_FILE"; then
+                sed -i "s|^${KEY}=.*|${KEY}=${VAL}|" "$ENV_FILE"
+              else
+                printf '\n%s=%s\n' "$KEY" "$VAL" >> "$ENV_FILE"
+              fi
+              echo "${KEY} synced into config/.env"
+            }
+            upsert_env "EXPO_ACCESS_TOKEN" "${EXPO_ACCESS_TOKEN:-}"
+            upsert_env "STRIPE_SECRET_KEY" "${STRIPE_SECRET_KEY:-}"
+            PUBLISHABLE="${STRIPE_PUBLISHABLE_KEY:-${VITE_STRIPE_PUBLISHABLE_KEY:-}}"
+            upsert_env "STRIPE_PUBLISHABLE_KEY" "$PUBLISHABLE"
+            upsert_env "PAYMENT_REMINDER_ENABLED" "true"
 
             npm install --omit=dev
             pm2 restart all
@@ -96,7 +86,7 @@ jobs:
               git clean -fd
               git checkout -B "${BRANCH}" "origin/${BRANCH}"
               git reset --hard "origin/${BRANCH}"
-              PK="${VITE_STRIPE_PUBLISHABLE_KEY:-${STRIPE_PUBLISHABLE_KEY}}"
+              PK="${VITE_STRIPE_PUBLISHABLE_KEY:-${STRIPE_PUBLISHABLE_KEY:-}}"
               API_URL="${VITE_API_BASE_URL:-}"
               docker stop caretracker-frontend caretracker-admin || true
               docker rm caretracker-frontend caretracker-admin || true
