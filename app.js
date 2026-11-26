@@ -24,6 +24,14 @@ app.use(
 app.use(cookieParser());
 app.use(responses());
 app.use(morgan('dev'));
+
+// Stripe webhooks require the raw body for signature verification
+app.post(
+  '/api/webhooks/stripe',
+  bodyParser.raw({ type: 'application/json' }),
+  require('./controller/registration/RegistrationController').stripeWebhook,
+);
+
 app.use(bodyParser.json({ limit: '50mb' }));
 app.use(bodyParser.urlencoded({ extended: true, limit: '50mb' }));
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
@@ -99,6 +107,12 @@ async function start() {
 
     server.listen(port, () => {
       console.log(`Caretraqer API running on port ${port} (pid ${process.pid})`);
+      try {
+        require('./services/admin/subscriptionPaymentReminder.service')
+          .startPaymentReminderScheduler();
+      } catch (err) {
+        console.error('[payment-reminder] failed to start scheduler', err.message);
+      }
     });
   } catch (error) {
     console.error('Failed to start API:', error);

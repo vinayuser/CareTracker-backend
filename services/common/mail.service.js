@@ -1105,6 +1105,69 @@ const sendAdminAgencyOnboardedEmail = async ({
   return sendMail({ to, subject, html, text });
 };
 
+/** Upcoming subscription payment reminder */
+const sendAgencyPaymentReminderEmail = async ({
+  to,
+  ownerName,
+  agencyName,
+  planName,
+  amount,
+  billingCycle,
+  dueDate,
+  daysLeft,
+  billingUrl,
+}) => {
+  const dueLabel = dueDate
+    ? new Date(dueDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+    : 'soon';
+  const timing = daysLeft === 0
+    ? 'today'
+    : daysLeft === 1
+      ? 'tomorrow'
+      : `in ${daysLeft} days`;
+  const subject = daysLeft === 0
+    ? `Subscription payment due today — ${planName || 'Caretraqer'}`
+    : `Reminder: subscription payment due ${timing} — ${planName || 'Caretraqer'}`;
+
+  const text = [
+    `Hello ${ownerName || 'there'},`,
+    '',
+    `This is a reminder that the next Caretraqer subscription payment for ${agencyName || 'your agency'} is due ${timing} (${dueLabel}).`,
+    '',
+    `Plan: ${planName || '—'}`,
+    `Amount: ${money(amount)}${billingCycle ? ` / ${billingCycle}` : ''}`,
+    `Due date: ${dueLabel}`,
+    billingUrl ? `Review billing: ${billingUrl}` : '',
+    '',
+    'Please ensure your payment method is up to date to avoid service interruption.',
+    '',
+    'Thank you,',
+    'Caretraqer Billing',
+  ].filter(Boolean).join('\n');
+
+  const html = wrapEmail('Upcoming payment reminder', `
+    <p style="margin:0 0 12px;">Hello ${escapeHtml(ownerName || 'there')},</p>
+    <p style="margin:0 0 12px;">
+      Your next Caretraqer subscription payment for
+      <strong>${escapeHtml(agencyName || 'your agency')}</strong>
+      is due <strong>${escapeHtml(timing)}</strong>.
+    </p>
+    <table cellpadding="0" cellspacing="0" style="margin:12px 0;width:100%;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;">
+      <tr><td style="padding:14px 16px;font-size:14px;">
+        <p style="margin:0 0 8px;"><span style="color:#64748b;">Plan</span><br /><strong>${escapeHtml(planName || '—')}</strong></p>
+        <p style="margin:0 0 8px;"><span style="color:#64748b;">Amount</span><br /><strong>${escapeHtml(money(amount))}${billingCycle ? ` / ${escapeHtml(billingCycle)}` : ''}</strong></p>
+        <p style="margin:0;"><span style="color:#64748b;">Due date</span><br /><strong>${escapeHtml(dueLabel)}</strong></p>
+      </td></tr>
+    </table>
+    ${billingUrl ? `<p style="margin:16px 0 0;">${ctaButton(billingUrl, 'Review billing')}</p>` : ''}
+    <p style="margin:16px 0 0;color:#64748b;font-size:14px;">
+      Please keep your payment method current to avoid interruption.
+    </p>
+  `);
+
+  return sendMail({ to, subject, html, text });
+};
+
 /** Payment invoice / receipt to agency owner */
 const sendAgencyPaymentInvoiceEmail = async ({
   to,
@@ -1659,6 +1722,7 @@ module.exports = {
   sendAgencyOwnerCredentialsEmail,
   sendAdminAgencyOnboardedEmail,
   sendAgencyPaymentInvoiceEmail,
+  sendAgencyPaymentReminderEmail,
   sendAssessmentCreatedEmail,
   sendQuoteGeneratedEmail,
   sendQuoteAcceptedEmail,

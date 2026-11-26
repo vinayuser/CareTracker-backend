@@ -707,8 +707,17 @@ const recordSubscriptionPayment = async (agencyId, {
   const taxAmount = roundMoney((planAmount + addOnAmount) * taxRate);
   const total = roundMoney(planAmount + addOnAmount + taxAmount);
   const now = paidAt ? parseDateValue(paidAt) || new Date() : new Date();
-  const due = new Date(now);
-  due.setUTCDate(due.getUTCDate() + 7);
+  const billingCycle = plan?.billingCycle || 'monthly';
+  // Paid invoices: dueDate = end of this period (next renewal).
+  // Pending invoices: dueDate = payment deadline (7 days from issue, or next renewal if sooner).
+  const nextRenewal = status === 'Paid'
+    ? addBillingCycle(now, billingCycle)
+    : (getNextRenewalDate(agency.registeredAt || agency.createdAt, billingCycle, now) || addBillingCycle(now, billingCycle));
+  const pendingDeadline = new Date(now);
+  pendingDeadline.setUTCDate(pendingDeadline.getUTCDate() + 7);
+  const due = status === 'Paid'
+    ? nextRenewal
+    : (nextRenewal < pendingDeadline ? nextRenewal : pendingDeadline);
 
   if (paymentMethod?.last4) {
     const methods = Array.isArray(agency.paymentMethods) ? agency.paymentMethods : [];
@@ -736,7 +745,7 @@ const recordSubscriptionPayment = async (agencyId, {
     invoiceDate: now,
     dueDate: due,
     planName: plan?.name || '',
-    billingCycle: plan?.billingCycle || 'monthly',
+    billingCycle,
     planAmount,
     addOnAmount,
     taxAmount,
@@ -749,6 +758,11 @@ const recordSubscriptionPayment = async (agencyId, {
     ),
     transactionId: transactionId || '',
   });
+
+  // Keep agency next-due in sync and reset reminder tracking for the new period
+  agency.nextPaymentDueAt = status === 'Paid' ? nextRenewal : due;
+  agency.paymentReminder = { dueAt: agency.nextPaymentDueAt, sentOffsets: [] };
+  await agency.save();
 
   return formatInvoice(invoice);
 };
@@ -785,11 +799,15 @@ const getBilling = async (agencyId) => {
   const lastPaid = invoices.find((inv) => inv.status === 'Paid');
   const pending = invoices.find((inv) => inv.status === 'Pending' || inv.status === 'Overdue');
   const startDate = agency.registeredAt || agency.createdAt;
-  const nextRenewalDate = getNextRenewalDate(
+  const computedRenewal = getNextRenewalDate(
     startDate,
     plan?.billingCycle,
     lastPaid?.paidAt || lastPaid?.invoiceDate,
   );
+  const storedDue = parseDateValue(agency.nextPaymentDueAt);
+  const nextRenewalDate = (storedDue && daysUntilDate(storedDue) != null && daysUntilDate(storedDue) >= 0)
+    ? storedDue
+    : computedRenewal;
 
   const planAmount = roundMoney(pending?.planAmount ?? plan?.price ?? 0);
   const addOnAmount = roundMoney(pending?.addOnAmount ?? agency.addOnAmount ?? 0);
@@ -926,4 +944,7 @@ module.exports = {
   resetPassword,
   remove,
   formatAgency,
+  getNextRenewalDate,
+  daysUntilDate,
+  addBillingCycle,
 };

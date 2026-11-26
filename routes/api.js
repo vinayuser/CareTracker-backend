@@ -84,6 +84,8 @@ router.get('/registration/check-user-id', Controller.RegistrationController.chec
 router.post('/registration/account', Controller.RegistrationController.createAccount);
 router.post('/registration/submit', Controller.RegistrationController.submit);
 router.post('/registration/payment', Controller.RegistrationController.processPayment);
+router.post('/registration/payment/intent', Controller.RegistrationController.createPaymentIntent);
+router.post('/registration/payment/confirm', Controller.RegistrationController.confirmPayment);
 router.get('/invitations/validate', Controller.InvitationController.validate);
 
 // Public candidate hiring forms
@@ -190,6 +192,7 @@ router.get('/admin/finance', Auth.authenticate('super_admin'), Controller.AdminF
 router.get('/admin/finance/:id', Auth.authenticate('super_admin'), Controller.AdminFinanceController.getInvoiceById);
 
 router.get('/admin/payments/stats', Auth.authenticate('super_admin'), Controller.AdminPaymentsController.getStats);
+router.post('/admin/payments/reminders/run', Auth.authenticate('super_admin'), Controller.AdminPaymentsController.runPaymentReminders);
 router.get('/admin/payments', Auth.authenticate('super_admin'), Controller.AdminPaymentsController.list);
 router.get('/admin/payments/:id', Auth.authenticate('super_admin'), Controller.AdminPaymentsController.getById);
 

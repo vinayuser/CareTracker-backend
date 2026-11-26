@@ -11,6 +11,12 @@ const NotificationService = require('../common/notification.service');
 const {
   assertLoginIdentifiersAvailable,
 } = require('../../common/emailAvailability');
+const {
+  getStripe,
+  isConfigured,
+  dollarsToCents,
+  paymentMethodFromIntent,
+} = require('../common/stripe.service');
 
 const detectCardBrand = (digits) => {
   if (/^4/.test(digits)) return 'Visa';
@@ -296,21 +302,171 @@ const submitRegistration = async (req, payload) => {
   return AgencyService.formatAgency(agency);
 };
 
-const processPayment = async (payload) => {
+const createStripePaymentIntent = async (payload = {}) => {
   const plan = await Model.SubscriptionPlanModel.findById(payload.planId);
   if (!plan) throw new Error('Subscription Plan Not Found');
 
-  const paymentMethod = sanitizePaymentMethod(payload);
+  const amountDollars = Number(payload.amount != null ? payload.amount : plan.price);
+  const amountCents = dollarsToCents(amountDollars);
+  const billingCycle = plan.billingCycle || plan.billing_cycle || 'monthly';
+
+  if (amountCents === 0) {
+    return {
+      free: true,
+      clientSecret: null,
+      paymentIntentId: null,
+      planId: String(plan._id),
+      planName: plan.name,
+      amount: amountDollars,
+      currency: 'usd',
+      billingCycle,
+    };
+  }
+
+  if (!isConfigured()) {
+    throw new Error('Stripe is not configured. Set STRIPE_SECRET_KEY in the API environment.');
+  }
+
+  const stripe = getStripe();
+  const email = String(payload.email || '').trim().toLowerCase();
+  const name = String(payload.name || payload.fullName || '').trim();
+
+  const intent = await stripe.paymentIntents.create({
+    amount: amountCents,
+    currency: 'usd',
+    automatic_payment_methods: { enabled: true },
+    receipt_email: email || undefined,
+    description: `Caretraqer ${plan.name} (${billingCycle})`,
+    metadata: {
+      planId: String(plan._id),
+      planName: plan.name,
+      billingCycle,
+      source: 'agency_registration',
+      customerEmail: email || '',
+      customerName: name || '',
+    },
+  });
+
+  return {
+    free: false,
+    clientSecret: intent.client_secret,
+    paymentIntentId: intent.id,
+    planId: String(plan._id),
+    planName: plan.name,
+    amount: amountDollars,
+    currency: 'usd',
+    billingCycle,
+  };
+};
+
+const confirmStripePayment = async (payload = {}) => {
+  const plan = await Model.SubscriptionPlanModel.findById(payload.planId);
+  if (!plan) throw new Error('Subscription Plan Not Found');
+
+  const amountDollars = Number(payload.amount != null ? payload.amount : plan.price);
+  const amountCents = dollarsToCents(amountDollars);
+  const billingCycle = plan.billingCycle || plan.billing_cycle || 'monthly';
+
+  if (amountCents === 0) {
+    return {
+      planId: String(plan._id),
+      planName: plan.name,
+      amount: amountDollars,
+      status: 'paid',
+      transactionId: `free_${Date.now()}`,
+      billingCycle,
+      paymentMethod: null,
+      provider: 'free',
+    };
+  }
+
+  const paymentIntentId = String(payload.paymentIntentId || '').trim();
+  if (!paymentIntentId) throw new Error('paymentIntentId is required');
+  if (!isConfigured()) {
+    throw new Error('Stripe is not configured. Set STRIPE_SECRET_KEY in the API environment.');
+  }
+
+  const stripe = getStripe();
+  const intent = await stripe.paymentIntents.retrieve(paymentIntentId, {
+    expand: ['payment_method'],
+  });
+
+  if (intent.status !== 'succeeded') {
+    throw new Error(`Payment not completed (status: ${intent.status})`);
+  }
+
+  const metaPlanId = intent.metadata?.planId;
+  if (metaPlanId && metaPlanId !== String(plan._id)) {
+    throw new Error('Payment does not match the selected subscription plan');
+  }
+
+  if (Number(intent.amount) !== amountCents) {
+    throw new Error('Paid amount does not match the subscription plan price');
+  }
+
+  let paymentMethod = paymentMethodFromIntent(intent);
+  if (!paymentMethod && intent.payment_method) {
+    const pmId = typeof intent.payment_method === 'string'
+      ? intent.payment_method
+      : intent.payment_method.id;
+    if (pmId) {
+      const pm = await stripe.paymentMethods.retrieve(pmId);
+      paymentMethod = paymentMethodFromIntent({ payment_method: pm });
+    }
+  }
+  if (!paymentMethod && intent.metadata?.customerName) {
+    paymentMethod = {
+      brand: 'Card',
+      last4: '',
+      expMonth: '',
+      expYear: '',
+      nameOnCard: intent.metadata.customerName,
+      isDefault: true,
+    };
+  }
 
   return {
     planId: String(plan._id),
     planName: plan.name,
-    amount: payload.amount || plan.price,
+    amount: amountDollars,
     status: 'paid',
-    transactionId: `pay_${Date.now()}`,
-    billingCycle: plan.billingCycle || plan.billing_cycle || 'monthly',
+    transactionId: intent.id,
+    billingCycle,
     paymentMethod,
+    provider: 'stripe',
   };
+};
+
+/** @deprecated Prefer createStripePaymentIntent + confirmStripePayment */
+const processPayment = async (payload) => {
+  if (payload.paymentIntentId) {
+    return confirmStripePayment(payload);
+  }
+  throw new Error('Card details must be entered through Stripe. Refresh and try again.');
+};
+
+const handleStripeWebhook = async (rawBody, signature) => {
+  if (!isConfigured()) {
+    throw new Error('Stripe is not configured');
+  }
+  const webhookSecret = String(process.env.STRIPE_WEBHOOK_SECRET || '').trim();
+  const stripe = getStripe();
+
+  let event;
+  if (webhookSecret) {
+    event = stripe.webhooks.constructEvent(rawBody, signature, webhookSecret);
+  } else {
+    event = typeof rawBody === 'string' || Buffer.isBuffer(rawBody)
+      ? JSON.parse(rawBody.toString('utf8'))
+      : rawBody;
+  }
+
+  if (event.type === 'payment_intent.succeeded') {
+    const intent = event.data?.object;
+    console.log('[stripe] payment_intent.succeeded', intent?.id, intent?.metadata?.planId);
+  }
+
+  return { received: true, type: event.type };
 };
 
 module.exports = {
@@ -318,4 +474,7 @@ module.exports = {
   createAccount,
   submitRegistration,
   processPayment,
+  createStripePaymentIntent,
+  confirmStripePayment,
+  handleStripeWebhook,
 };

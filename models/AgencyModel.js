@@ -54,6 +54,13 @@ const AgencySchema = new mongoose.Schema(
     taxRate: { type: Number, default: 0 },
     addOnAmount: { type: Number, default: 0 },
     paymentMethods: { type: [PaymentMethodSchema], default: [] },
+    /** Next subscription charge / renewal date */
+    nextPaymentDueAt: { type: Date, default: null, index: true },
+    /** Tracks which day-offset reminders were already sent for the current due date */
+    paymentReminder: {
+      dueAt: { type: Date, default: null },
+      sentOffsets: { type: [Number], default: [] },
+    },
     registeredAt: { type: String, default: () => new Date().toISOString().split('T')[0] },
     iconColor: { type: String, default: 'bg-blue-100 text-blue-600' },
     logoPath: { type: String, default: '' },
