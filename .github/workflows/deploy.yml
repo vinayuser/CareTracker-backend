@@ -8,38 +8,30 @@ on:
         required: true
         default: main
         type: string
-      also_frontend:
-        description: Also rebuild frontend in the same SSH session
-        required: true
-        default: true
-        type: boolean
 
 jobs:
   deploy:
     name: SSH deploy CareTracker backend
     runs-on: ubuntu-latest
     environment: Production
-    timeout-minutes: 45
+    timeout-minutes: 15
 
     steps:
       - name: Deploy over SSH
         uses: appleboy/ssh-action@v1.2.0
         env:
           DEPLOY_BRANCH: ${{ inputs.branch }}
-          ALSO_FRONTEND: ${{ inputs.also_frontend }}
           EXPO_ACCESS_TOKEN: ${{ secrets.EXPO_ACCESS_TOKEN }}
           STRIPE_SECRET_KEY: ${{ secrets.STRIPE_SECRET_KEY }}
           STRIPE_PUBLISHABLE_KEY: ${{ secrets.STRIPE_PUBLISHABLE_KEY }}
-          VITE_STRIPE_PUBLISHABLE_KEY: ${{ secrets.VITE_STRIPE_PUBLISHABLE_KEY }}
-          VITE_API_BASE_URL: ${{ secrets.VITE_API_BASE_URL }}
         with:
           host: ${{ secrets.SSH_HOST }}
           username: ${{ secrets.SSH_USERNAME }}
           password: ${{ secrets.SSH_PASSWORD }}
           port: 22
           script_stop: true
-          command_timeout: 40m
-          envs: DEPLOY_BRANCH,ALSO_FRONTEND,EXPO_ACCESS_TOKEN,STRIPE_SECRET_KEY,STRIPE_PUBLISHABLE_KEY,VITE_STRIPE_PUBLISHABLE_KEY,VITE_API_BASE_URL
+          command_timeout: 12m
+          envs: DEPLOY_BRANCH,EXPO_ACCESS_TOKEN,STRIPE_SECRET_KEY,STRIPE_PUBLISHABLE_KEY
           script: |
             set -e
             BRANCH="${DEPLOY_BRANCH:-main}"
@@ -50,56 +42,6 @@ jobs:
             git clean -fd
             git checkout -B "${BRANCH}" "origin/${BRANCH}"
             git reset --hard "origin/${BRANCH}"
-
-            mkdir -p config
-            ENV_FILE="config/.env"
-            touch "$ENV_FILE"
-            upsert_env() {
-              KEY="$1"
-              VAL="$2"
-              if [ -z "$VAL" ]; then
-                echo "${KEY} secret is empty — left unchanged"
-                return 0
-              fi
-              if grep -q "^${KEY}=" "$ENV_FILE"; then
-                sed -i "s|^${KEY}=.*|${KEY}=${VAL}|" "$ENV_FILE"
-              else
-                printf '\n%s=%s\n' "$KEY" "$VAL" >> "$ENV_FILE"
-              fi
-              echo "${KEY} synced into config/.env"
-            }
-            upsert_env "EXPO_ACCESS_TOKEN" "${EXPO_ACCESS_TOKEN:-}"
-            upsert_env "STRIPE_SECRET_KEY" "${STRIPE_SECRET_KEY:-}"
-            PUBLISHABLE="${STRIPE_PUBLISHABLE_KEY:-${VITE_STRIPE_PUBLISHABLE_KEY:-}}"
-            upsert_env "STRIPE_PUBLISHABLE_KEY" "$PUBLISHABLE"
-            upsert_env "PAYMENT_REMINDER_ENABLED" "true"
-
+            node -e 'const fs=require("fs");const p="config/.env";fs.mkdirSync("config",{recursive:true});const text=fs.existsSync(p)?fs.readFileSync(p,"utf8"):"";const lines=text.split(/\r?\n/);const upsert=(k,v)=>{v=String(v||"").trim();if(!v){console.log(k+" secret is empty");return;}let f=false;const out=lines.map((l)=>{if(l.startsWith(k+"=")){f=true;return k+"="+v;}return l;});if(!f){if(out.length&&out[out.length-1]!=="")out.push("");out.push(k+"="+v);}lines.splice(0,lines.length,...out);console.log(k+" synced into config/.env");};upsert("EXPO_ACCESS_TOKEN",process.env.EXPO_ACCESS_TOKEN);upsert("STRIPE_SECRET_KEY",process.env.STRIPE_SECRET_KEY);upsert("STRIPE_PUBLISHABLE_KEY",process.env.STRIPE_PUBLISHABLE_KEY);fs.writeFileSync(p,lines.join("\n").replace(/\n+$/,"\n"));'
             npm install --omit=dev
             pm2 restart all
-            echo "Backend deploy complete"
-
-            if [ "${ALSO_FRONTEND}" = "true" ] || [ "${ALSO_FRONTEND}" = "True" ]; then
-              echo "Rebuilding frontend in the same SSH session"
-              cd /var/www/CareTracker-frontend/
-              git fetch origin "${BRANCH}"
-              git reset --hard HEAD
-              git clean -fd
-              git checkout -B "${BRANCH}" "origin/${BRANCH}"
-              git reset --hard "origin/${BRANCH}"
-              PK="${VITE_STRIPE_PUBLISHABLE_KEY:-${STRIPE_PUBLISHABLE_KEY:-}}"
-              API_URL="${VITE_API_BASE_URL:-}"
-              docker stop caretracker-frontend caretracker-admin || true
-              docker rm caretracker-frontend caretracker-admin || true
-              docker rmi caretracker-frontend caretracker-admin:latest || true
-              docker system prune -af
-              docker build --no-cache \
-                --build-arg "VITE_API_BASE_URL=${API_URL}" \
-                --build-arg "VITE_STRIPE_PUBLISHABLE_KEY=${PK}" \
-                -t caretracker-frontend .
-              docker run -d \
-                --name caretracker-frontend \
-                --restart unless-stopped \
-                -p 5173:5173 \
-                caretracker-frontend
-              echo "Frontend rebuild complete (Stripe publishable key baked in)"
-            fi
