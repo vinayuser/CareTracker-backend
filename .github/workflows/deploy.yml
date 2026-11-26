@@ -46,7 +46,10 @@ jobs:
             echo "Deploying backend branch: ${BRANCH}"
             cd /var/www/CareTracker-backend/
             git fetch origin "${BRANCH}"
+            git reset --hard HEAD
+            git clean -fd
             git checkout -B "${BRANCH}" "origin/${BRANCH}"
+            git reset --hard "origin/${BRANCH}"
 
             node <<'NODE'
             const fs = require('fs');
@@ -89,7 +92,10 @@ jobs:
               echo "Rebuilding frontend in the same SSH session"
               cd /var/www/CareTracker-frontend/
               git fetch origin "${BRANCH}"
+              git reset --hard HEAD
+              git clean -fd
               git checkout -B "${BRANCH}" "origin/${BRANCH}"
+              git reset --hard "origin/${BRANCH}"
               PK="${VITE_STRIPE_PUBLISHABLE_KEY:-${STRIPE_PUBLISHABLE_KEY}}"
               API_URL="${VITE_API_BASE_URL:-}"
               docker stop caretracker-frontend caretracker-admin || true
