@@ -183,7 +183,7 @@ const visitScope = async (query) => {
   };
 };
 
-const VISIT_FIELDS = 'agencyId carePlanId caregiverAccountId caregiverName address timezone scheduledDate scheduledStartAt scheduledEndAt checkInAt checkOutAt billableMinutes billableSeconds hourlyRateSnapshot amountSnapshot status approvalStatus clientName visitCode serviceArea';
+const VISIT_FIELDS = 'agencyId carePlanId caregiverAccountId caregiverName address timezone scheduledDate scheduledStartAt scheduledEndAt checkInAt checkOutAt billableMinutes billableSeconds hourlyRateSnapshot amountSnapshot status approvalStatus clientId clientName visitCode serviceArea';
 
 const loadVisits = async (query, extraMatch = {}) => {
   const scope = await visitScope(query);
@@ -519,6 +519,55 @@ const getList = async (query = {}) => {
   };
 };
 
+const emptyDetailRow = async (caregiverId, loaded) => {
+  const id = String(caregiverId);
+  const account = await Model.AgencyAccountModel.findById(caregiverId)
+    .select('fullName employeeId candidateId agencyId regularWeeklyHours hourlyPayRate overtimeExtraPerHour')
+    .lean();
+  if (!account) {
+    const error = new Error('Caregiver not found');
+    error.statusCode = 404;
+    throw error;
+  }
+  const candidate = account.candidateId
+    ? await Model.CandidateModel.findById(account.candidateId).select('location country').lean()
+    : null;
+  const name = account.fullName || 'Caregiver';
+  const regularWeeklyHours = normalizeRegularWeeklyHours(account.regularWeeklyHours);
+  const hourlyPayRate = normalizeMoneyRate(account.hourlyPayRate);
+  const overtimeExtraPerHour = normalizeMoneyRate(account.overtimeExtraPerHour);
+  const agencyId = String(account.agencyId || '');
+  return {
+    id,
+    caregiverName: name,
+    caregiverCode: caregiverCode(account),
+    initials: initials(name),
+    location: locationLabel(candidate, ''),
+    agencyId,
+    agencyName: loaded.agencyMap?.[agencyId] || '',
+    shiftIn: '',
+    shiftOut: '',
+    days: Object.fromEntries((loaded.days || []).map((day) => [day.key, {
+      in: '', out: '', hours: 0, amount: 0, approved: false, clocked: false,
+    }])),
+    totalHours: 0,
+    regularWeeklyHours,
+    regularHours: 0,
+    overtimeHours: 0,
+    hourlyPayRate,
+    overtimeExtraPerHour,
+    overtimeExtraPay: 0,
+    overtimePay: 0,
+    regularPay: 0,
+    totalAmount: 0,
+    billingAmount: 0,
+    approvalStatus: 'No clock',
+    approvedVisits: 0,
+    clockedVisits: 0,
+    visitCount: 0,
+  };
+};
+
 const getDetail = async (caregiverId, query = {}) => {
   const id = toOid(caregiverId);
   if (!id) {
@@ -528,13 +577,9 @@ const getDetail = async (caregiverId, query = {}) => {
   }
   const loaded = await loadVisits({ ...query, caregiverAccountId: String(id) });
   const rows = await buildRows(loaded);
-  const row = rows.find((item) => item.id === String(id));
-  if (!row) {
-    const error = new Error('No time card for this caregiver in the selected range');
-    error.statusCode = 404;
-    throw error;
-  }
-  const rateMap = await loadRateMap(loaded.visits);
+  const row = rows.find((item) => item.id === String(id))
+    || await emptyDetailRow(id, loaded);
+  const caregiverPayRate = normalizeMoneyRate(row.hourlyPayRate);
   const visits = loaded.visits
     .filter((visit) => String(visit.caregiverAccountId) === String(id))
     .sort((a, b) => String(a.scheduledDate).localeCompare(String(b.scheduledDate))
@@ -542,26 +587,115 @@ const getDetail = async (caregiverId, query = {}) => {
     .map((visit) => {
       const tz = visit.timezone || 'America/New_York';
       const hours = round2(visitHours(visit));
+      const payable = isPayableVisit(visit);
+      const rawApproval = visit.approvalStatus || 'None';
+      const clocked = Boolean(visit.checkInAt && visit.checkOutAt);
+      // Time-card pay uses the caregiver hourly rate, not client/care-plan billing rate.
+      const amount = payable && caregiverPayRate > 0
+        ? round2(hours * caregiverPayRate)
+        : 0;
       return {
         id: String(visit._id),
         visitCode: visit.visitCode || '',
         date: visit.scheduledDate,
+        clientId: visit.clientId ? String(visit.clientId) : '',
         clientName: visit.clientName || '—',
         service: visit.serviceArea || 'Visit',
         status: visit.status || '',
-        approvalStatus: visit.approvalStatus || 'None',
+        approvalStatus: rawApproval,
+        evvStatus: rawApproval === 'Approved'
+          ? 'Approved'
+          : rawApproval === 'Rejected'
+            ? 'Unapproved'
+            : (clocked || rawApproval === 'Pending')
+              ? 'Pending'
+              : 'Unapproved',
+        payable,
         scheduledIn: formatClock12(visit.scheduledStartAt, tz),
         scheduledOut: formatClock12(visit.scheduledEndAt, tz),
         clockIn: formatClock12(visit.checkInAt, tz),
         clockOut: formatClock12(visit.checkOutAt, tz),
-        hourlyRate: visitRate(visit, rateMap),
+        hourlyRate: caregiverPayRate,
         hours,
-        amount: round2(visitPay(visit, hours, rateMap)),
+        amount,
         address: visit.address || '',
       };
     });
 
-  return { ...row, from: loaded.from, to: loaded.to, visits };
+  // Per-client weekly rollups (hours / amount). OT stays week-level on the caregiver row.
+  const clientMap = new Map();
+  visits.forEach((visit) => {
+    const key = visit.clientId || `name:${visit.clientName}`;
+    if (!clientMap.has(key)) {
+      clientMap.set(key, {
+        id: key,
+        clientId: visit.clientId || '',
+        clientName: visit.clientName || '—',
+        visitCount: 0,
+        clockedVisits: 0,
+        approvedVisits: 0,
+        totalHours: 0,
+        payableHours: 0,
+        amount: 0,
+        rateHours: 0,
+        rateWeighted: 0,
+        visits: [],
+      });
+    }
+    const bucket = clientMap.get(key);
+    bucket.visitCount += 1;
+    if (visit.clockIn && visit.clockOut) bucket.clockedVisits += 1;
+    if (visit.payable) {
+      bucket.approvedVisits += 1;
+      bucket.payableHours = round2(bucket.payableHours + visit.hours);
+      bucket.amount = round2(bucket.amount + visit.amount);
+      if (visit.hourlyRate > 0 && visit.hours > 0) {
+        bucket.rateHours = round2(bucket.rateHours + visit.hours);
+        bucket.rateWeighted = round2(bucket.rateWeighted + (visit.hours * visit.hourlyRate));
+      }
+    }
+    bucket.totalHours = round2(bucket.totalHours + visit.hours);
+    bucket.visits.push(visit);
+  });
+
+  const clients = [...clientMap.values()]
+    .map((client) => ({
+      id: client.id,
+      clientId: client.clientId,
+      clientName: client.clientName,
+      visitCount: client.visitCount,
+      clockedVisits: client.clockedVisits,
+      approvedVisits: client.approvedVisits,
+      totalHours: client.totalHours,
+      payableHours: client.payableHours,
+      amount: client.amount,
+      weightedAverageRate: client.rateHours > 0
+        ? round2(client.rateWeighted / client.rateHours)
+        : 0,
+      visits: client.visits,
+    }))
+    .sort((a, b) => a.clientName.localeCompare(b.clientName));
+
+  // Caregiver pay rate is flat for the week; keep weighted avg for UI consistency.
+  let weightHours = 0;
+  let weightSum = 0;
+  visits.forEach((visit) => {
+    if (!visit.payable || !(visit.hourlyRate > 0) || !(visit.hours > 0)) return;
+    weightHours += visit.hours;
+    weightSum += visit.hours * visit.hourlyRate;
+  });
+  const weightedAverageRate = weightHours > 0
+    ? round2(weightSum / weightHours)
+    : caregiverPayRate;
+
+  return {
+    ...row,
+    from: loaded.from,
+    to: loaded.to,
+    weightedAverageRate,
+    clients,
+    visits,
+  };
 };
 
 const csvCell = (value) => {
