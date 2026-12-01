@@ -35,6 +35,7 @@ module.exports = {
   VisitScheduleController: require('./agency/VisitScheduleController'),
   EvvSettingsController: require('./agency/EvvSettingsController'),
   AgencySettingsController: require('./agency/AgencySettingsController'),
+  AgencySubscriptionController: require('./agency/AgencySubscriptionController'),
   AgencyMarketingController: require('./agency/AgencyMarketingController'),
   ClientInvoiceController: require('./agency/ClientInvoiceController'),
   AgencyReportsController: require('./agency/AgencyReportsController'),
