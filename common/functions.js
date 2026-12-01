@@ -9,6 +9,14 @@ module.exports.generateRandomStringAndNumbers = function (len) {
   return text;
 };
 
+/** Temporary password that always meets the platform strong-password policy. */
+module.exports.generateStrongTempPassword = function (prefix = 'Tmp') {
+  const safePrefix = String(prefix || 'Tmp').replace(/[^A-Za-z]/g, '') || 'Tmp';
+  const titled = `${safePrefix.charAt(0).toUpperCase()}${safePrefix.slice(1).toLowerCase()}`;
+  const body = module.exports.generateRandomStringAndNumbers(6);
+  return `${titled}@${body}1a!`;
+};
+
 module.exports.generateInviteToken = function () {
   return `inv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 };

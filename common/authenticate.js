@@ -90,14 +90,24 @@ module.exports.authenticate = (...args) => async (req, res, next) => {
     next();
   } catch (error) {
     console.error(error);
-    const message = String(error.name).toLowerCase() === 'error' ? error.message : 'UNAUTHORIZED ACCESS';
-    return res.error(401, message);
+    const expired = error?.name === 'TokenExpiredError'
+      || /jwt expired/i.test(String(error?.message || ''));
+    return res.status(401).send({
+      statusCode: 401,
+      message: expired
+        ? 'Your session has expired. Please sign in again.'
+        : 'UNAUTHORIZED ACCESS',
+      data: {},
+      status: 0,
+      isSessionExpired: true,
+    });
   }
 };
 
+/** Absolute session lifetime for issued JWTs (idle timeout is enforced client-side). */
 module.exports.getToken = (data) =>
   jwt.sign(data, process.env.JWT_TOKEN_KEY, {
-    expiresIn: '30 days',
+    expiresIn: process.env.JWT_EXPIRES_IN || '12h',
   });
 
 module.exports.verifyToken = (token) => jwt.verify(token, process.env.JWT_TOKEN_KEY);

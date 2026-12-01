@@ -1,7 +1,8 @@
 const Joi = require('joi');
+const { strongPasswordSchema } = require('../common/password');
 
 module.exports = {
   setPassword: Joi.object({
-    password: Joi.string().min(8).max(128).required(),
+    password: strongPasswordSchema(true),
   }),
 };

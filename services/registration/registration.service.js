@@ -79,6 +79,9 @@ const createAccount = async (payload) => {
   if (!userId) throw new Error('Username is required');
   if (userId.includes('@')) throw new Error('Username cannot be an email address');
 
+  const { assertStrongPassword } = require('../../validation/common/password');
+  const password = assertStrongPassword(payload.password);
+
   const exclude = await resolvePendingInvitationExclude(payload.invitationToken);
 
   await assertLoginIdentifiersAvailable({
@@ -93,7 +96,7 @@ const createAccount = async (payload) => {
     fullName: payload.fullName,
     password: 'placeholder',
   });
-  await account.setPassword(payload.password);
+  await account.setPassword(password);
   await account.save();
 
   if (exclude.invitationId) {
@@ -249,6 +252,8 @@ const submitRegistration = async (req, payload) => {
   }
 
   if (payload.userId && payload.password) {
+    const { assertStrongPassword } = require('../../validation/common/password');
+    const password = assertStrongPassword(payload.password);
     let account = existingAccount;
     if (!account) {
       account = new Model.AgencyAccountModel({
@@ -259,7 +264,7 @@ const submitRegistration = async (req, payload) => {
         status: 'Active',
         password: 'placeholder',
       });
-      await account.setPassword(payload.password);
+      await account.setPassword(password);
     }
     if (loginEmail) account.email = loginEmail;
     if (loginUserId) account.userId = loginUserId;

@@ -1,4 +1,5 @@
 const Joi = require('joi');
+const { strongPasswordSchema } = require('../common/password');
 
 module.exports = {
   login: Joi.object({
@@ -19,13 +20,13 @@ module.exports = {
   }).min(1),
   changePassword: Joi.object({
     currentPassword: Joi.string().required(),
-    newPassword: Joi.string().min(8).max(128).required(),
+    newPassword: strongPasswordSchema(true),
   }),
   forgotPassword: Joi.object({
     email: Joi.string().trim().min(1).required(),
   }),
   resetPassword: Joi.object({
     token: Joi.string().trim().min(10).required(),
-    password: Joi.string().min(8).max(128).required(),
+    password: strongPasswordSchema(true),
   }),
 };

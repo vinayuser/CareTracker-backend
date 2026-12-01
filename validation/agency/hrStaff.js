@@ -1,5 +1,6 @@
 const Joi = require('joi');
 const { HR_ASSIGNABLE_MODULES } = require('../../common/agencyModules');
+const { strongPasswordSchema } = require('../common/password');
 
 const hrStaffFields = {
   firstName: Joi.string().trim().required(),
@@ -29,7 +30,7 @@ const hrStaffFields = {
   certifications: Joi.string().allow('').optional(),
   specializations: Joi.string().allow('').optional(),
   userId: Joi.string().trim().required(),
-  password: Joi.string().min(8).required(),
+  password: strongPasswordSchema(true),
   status: Joi.string().valid('Active', 'Pending', 'Inactive').optional(),
   sendWelcomeEmail: Joi.boolean().optional(),
   notes: Joi.string().allow('').optional(),
@@ -43,7 +44,7 @@ module.exports = {
   create: Joi.object(hrStaffFields),
   update: Joi.object({
     ...hrStaffFields,
-    password: Joi.string().min(8).optional(),
+    password: strongPasswordSchema(false),
     userId: Joi.string().trim().optional(),
     firstName: Joi.string().trim().optional(),
     lastName: Joi.string().trim().optional(),
@@ -63,7 +64,7 @@ module.exports = {
     status: Joi.string().valid('Active', 'Pending', 'Inactive').required(),
   }),
   setPassword: Joi.object({
-    password: Joi.string().min(8).required(),
+    password: strongPasswordSchema(true),
   }),
   sendEmail: Joi.object({
     subject: Joi.string().trim().min(1).max(200).required(),

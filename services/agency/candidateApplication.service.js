@@ -448,7 +448,7 @@ const transferHiredApplicationToCaregiver = async (req, app, job) => {
   if (!caregiverAccount) {
     await assertEmailGloballyAvailable(candidate.email, { candidateId: candidate._id });
 
-    tempPassword = `Care@${functions.generateRandomStringAndNumbers(6)}`;
+    tempPassword = functions.generateStrongTempPassword('Care');
     caregiverAccount = new Model.AgencyAccountModel({
       userId: candidate.email.toLowerCase(),
       email: candidate.email.toLowerCase(),

@@ -479,7 +479,7 @@ const resetPassword = async (id) => {
   const email = String(agency.email || '').trim().toLowerCase();
   if (!email) throw new Error(constants.MESSAGE.AGENCY.OWNER_EMAIL_MISSING);
 
-  const password = `Agency@${functions.generateRandomStringAndNumbers(8)}`;
+  const password = functions.generateStrongTempPassword('Agency');
   const account = await ensureOwnerPassword(agency, password);
   const loginEmail = String(account.email || account.userId || email).trim().toLowerCase();
 

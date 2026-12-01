@@ -1,5 +1,6 @@
 const Joi = require('joi');
 const clientConstants = require('../../common/clientConstants');
+const { strongPasswordSchema } = require('../common/password');
 
 const stringField = Joi.string().trim().allow('').optional();
 const boolField = Joi.boolean().optional();
@@ -99,6 +100,6 @@ module.exports = {
     lastName: Joi.string().trim().optional(),
   }),
   setPassword: Joi.object({
-    password: Joi.string().min(8).required(),
+    password: strongPasswordSchema(true),
   }),
 };
