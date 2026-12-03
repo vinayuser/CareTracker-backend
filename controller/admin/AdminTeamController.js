@@ -1,5 +1,6 @@
 const constants = require('../../common/constants');
 const AdminTeamService = require('../../services/admin/adminTeam.service');
+const TwoFactorAdminService = require('../../services/common/twoFactorAdmin.service');
 
 module.exports.getStats = async (req, res, next) => {
   try {
@@ -59,6 +60,15 @@ module.exports.remove = async (req, res, next) => {
   try {
     await AdminTeamService.remove(req, req.params.id);
     return res.success(constants.MESSAGE.RECORD_DELETED, {});
+  } catch (error) {
+    next(error);
+  }
+};
+
+module.exports.resetTwoFactor = async (req, res, next) => {
+  try {
+    const data = await TwoFactorAdminService.resetAdminTeamTwoFactor(req);
+    return res.success('Two-factor authentication reset for team member', data);
   } catch (error) {
     next(error);
   }

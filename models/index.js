@@ -40,4 +40,7 @@ module.exports = {
   PlatformEmailMarketingModel: require('./PlatformEmailMarketingModel'),
   LegalPageModel: require('./LegalPageModel'),
   DemoEnquiryModel: require('./DemoEnquiryModel'),
+  PlatformSecuritySettingsModel: require('./PlatformSecuritySettingsModel'),
+  WebSessionModel: require('./WebSessionModel'),
+  SecurityAuditLogModel: require('./SecurityAuditLogModel'),
 };

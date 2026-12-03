@@ -1,6 +1,7 @@
 const Validation = require('../../validation/index');
 const constants = require('../../common/constants');
 const { HrStaffService } = require('../../services');
+const TwoFactorAdminService = require('../../services/common/twoFactorAdmin.service');
 
 module.exports.getNextEmployeeId = async (req, res, next) => {
   try {
@@ -83,6 +84,15 @@ module.exports.sendEmail = async (req, res, next) => {
     await Validation.HrStaff.sendEmail.validateAsync(req.body);
     const data = await HrStaffService.sendEmail(req, req.params.id, req.body);
     return res.success(constants.MESSAGE.HR.EMAIL_SENT, data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+module.exports.resetTwoFactor = async (req, res, next) => {
+  try {
+    const data = await TwoFactorAdminService.resetAgencyHrTwoFactor(req);
+    return res.success('Two-factor authentication reset for HR staff', data);
   } catch (error) {
     next(error);
   }

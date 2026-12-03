@@ -17,17 +17,51 @@ router.get('/admin/legal', Auth.authenticate('super_admin'), Controller.LegalPag
 router.get('/admin/legal/:slug', Auth.authenticate('super_admin'), Controller.LegalPageController.getAdmin);
 router.put('/admin/legal/:slug', Auth.authenticate('super_admin'), Controller.LegalPageController.save);
 
+router.get(
+  '/security/session-policy',
+  Auth.authenticate('super_admin', 'agency_owner', 'hr', 'caregiver', 'client'),
+  Controller.PlatformSecuritySettingsController.get,
+);
+router.get(
+  '/admin/security/session-policy',
+  Auth.authenticate('super_admin'),
+  Controller.PlatformSecuritySettingsController.get,
+);
+router.put(
+  '/admin/security/session-policy',
+  Auth.authenticate('super_admin'),
+  Controller.PlatformSecuritySettingsController.update,
+);
+
 router.post('/demo-requests', Controller.DemoEnquiryController.create);
 router.get('/admin/enquiries', Auth.authenticate('super_admin'), Controller.DemoEnquiryController.list);
 router.get('/admin/enquiries/:id', Auth.authenticate('super_admin'), Controller.DemoEnquiryController.getOne);
 
 router.post('/auth/login', Controller.AdminAuthController.login);
+router.post('/auth/login/2fa', Controller.AdminAuthController.loginTwoFactor);
 router.post('/auth/forgot-password', Controller.AdminAuthController.forgotPassword);
 router.post('/auth/reset-password', Controller.AdminAuthController.resetPassword);
+router.post('/auth/2fa/recovery/request', Controller.AdminAuthController.requestTwoFactorRecovery);
+router.post('/auth/2fa/recovery/confirm', Controller.AdminAuthController.confirmTwoFactorRecovery);
 router.get(
   '/auth/me',
   Auth.authenticate('super_admin', 'agency_owner', 'hr', 'caregiver', 'client'),
   Controller.AdminAuthController.me,
+);
+router.get(
+  '/auth/session/status',
+  Auth.authenticate('super_admin', 'agency_owner', 'hr', 'caregiver', 'client'),
+  Controller.AdminAuthController.sessionStatus,
+);
+router.post(
+  '/auth/session/touch',
+  Auth.authenticate('super_admin', 'agency_owner', 'hr', 'caregiver', 'client'),
+  Controller.AdminAuthController.sessionTouch,
+);
+router.post(
+  '/auth/session/keepalive',
+  Auth.authenticate('super_admin', 'agency_owner', 'hr', 'caregiver', 'client'),
+  Controller.AdminAuthController.sessionKeepAlive,
 );
 router.put(
   '/auth/me',
@@ -43,6 +77,26 @@ router.get(
   '/auth/check-login-id',
   Auth.authenticate('agency_owner', 'hr', 'caregiver', 'client'),
   Controller.AdminAuthController.checkLoginId,
+);
+router.get(
+  '/auth/2fa/status',
+  Auth.authenticate('super_admin', 'agency_owner', 'hr', 'caregiver', 'client'),
+  Controller.AdminAuthController.twoFactorStatus,
+);
+router.post(
+  '/auth/2fa/setup',
+  Auth.authenticate('super_admin', 'agency_owner', 'hr', 'caregiver', 'client'),
+  Controller.AdminAuthController.twoFactorSetup,
+);
+router.post(
+  '/auth/2fa/verify',
+  Auth.authenticate('super_admin', 'agency_owner', 'hr', 'caregiver', 'client'),
+  Controller.AdminAuthController.twoFactorVerifySetup,
+);
+router.post(
+  '/auth/2fa/disable',
+  Auth.authenticate('super_admin', 'agency_owner', 'hr', 'caregiver', 'client'),
+  Controller.AdminAuthController.twoFactorDisable,
 );
 
 // Notifications (admin + agency portals)
@@ -145,6 +199,7 @@ router.get('/admin/users/evv-forms', Auth.authenticate('super_admin'), Controlle
 router.get('/admin/users/evv-forms/:id', Auth.authenticate('super_admin'), Controller.AdminUsersController.getEvvFormDetail);
 router.get('/admin/users/:id', Auth.authenticate('super_admin'), Controller.AdminUsersController.getUserById);
 router.patch('/admin/users/:id/status', Auth.authenticate('super_admin'), Controller.AdminUsersController.updateStatus);
+router.post('/admin/users/:id/reset-2fa', Auth.authenticate('super_admin'), Controller.AdminUsersController.resetTwoFactor);
 
 router.get('/admin/clients/stats', Auth.authenticate('super_admin'), Controller.AdminClientsController.getStats);
 router.get('/admin/clients', Auth.authenticate('super_admin'), Controller.AdminClientsController.getClients);
@@ -202,6 +257,7 @@ router.post('/admin/team', Auth.authenticate('super_admin'), Controller.AdminTea
 router.put('/admin/team/:id', Auth.authenticate('super_admin'), Controller.AdminTeamController.update);
 router.patch('/admin/team/:id/status', Auth.authenticate('super_admin'), Controller.AdminTeamController.setStatus);
 router.patch('/admin/team/:id/password', Auth.authenticate('super_admin'), Controller.AdminTeamController.setPassword);
+router.post('/admin/team/:id/reset-2fa', Auth.authenticate('super_admin'), Controller.AdminTeamController.resetTwoFactor);
 router.delete('/admin/team/:id', Auth.authenticate('super_admin'), Controller.AdminTeamController.remove);
 
 router.get('/admin/subscription-plans', Auth.authenticate('super_admin'), Controller.SubscriptionPlanController.getAll);
@@ -225,6 +281,7 @@ router.post('/agency/hr-staff', Auth.authenticate('agency_owner'), Controller.Hr
 router.put('/agency/hr-staff/:id', Auth.authenticate('agency_owner'), Controller.HrStaffController.update);
 router.patch('/agency/hr-staff/:id/status', Auth.authenticate('agency_owner'), Controller.HrStaffController.updateStatus);
 router.patch('/agency/hr-staff/:id/password', Auth.authenticate('agency_owner'), Controller.HrStaffController.setPassword);
+router.post('/agency/hr-staff/:id/reset-2fa', Auth.authenticate('agency_owner'), Controller.HrStaffController.resetTwoFactor);
 router.post('/agency/hr-staff/:id/email', Auth.authenticate('agency_owner'), Controller.HrStaffController.sendEmail);
 
 router.get('/agency/hiring-pipeline/documents', Auth.authenticate('agency_owner', 'hr'), Controller.HiringPipelineController.getDocuments);
@@ -251,6 +308,7 @@ router.get('/agency/caregivers/:id', Auth.authenticate('agency_owner', 'hr'), Co
 router.put('/agency/caregivers/:id', Auth.authenticate('agency_owner', 'hr'), Controller.AgencyCaregiverController.update);
 router.patch('/agency/caregivers/:id/status', Auth.authenticate('agency_owner', 'hr'), Controller.AgencyCaregiverController.updateStatus);
 router.patch('/agency/caregivers/:id/password', Auth.authenticate('agency_owner', 'hr'), Controller.AgencyCaregiverController.setPassword);
+router.post('/agency/caregivers/:id/reset-2fa', Auth.authenticate('agency_owner', 'hr'), Controller.AgencyCaregiverController.resetTwoFactor);
 router.post('/agency/caregivers/:id/email', Auth.authenticate('agency_owner', 'hr'), Controller.AgencyCaregiverController.sendEmail);
 router.get('/agency/caregivers/:id/leave-balance', Auth.authenticate('agency_owner', 'hr'), Controller.LeaveController.getCaregiverBalance);
 
@@ -273,6 +331,7 @@ router.get('/agency/clients/:id', Auth.authenticate('agency_owner', 'hr'), Contr
 router.post('/agency/clients', Auth.authenticate('agency_owner', 'hr'), Controller.ClientController.create);
 router.put('/agency/clients/:id', Auth.authenticate('agency_owner', 'hr'), Controller.ClientController.update);
 router.patch('/agency/clients/:id/password', Auth.authenticate('agency_owner', 'hr'), Controller.ClientController.setPassword);
+router.post('/agency/clients/:id/reset-2fa', Auth.authenticate('agency_owner', 'hr'), Controller.ClientController.resetTwoFactor);
 router.delete('/agency/clients/:id', Auth.authenticate('agency_owner', 'hr'), Controller.ClientController.remove);
 
 router.get('/agency/leads/options', Auth.authenticate('agency_owner', 'hr'), Controller.LeadController.getOptions);

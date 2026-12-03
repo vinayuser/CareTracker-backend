@@ -23,4 +23,5 @@ module.exports = {
   Leave: require('./agency/leave'),
   Device: require('./common/device'),
   DemoEnquiry: require('./common/demoEnquiry'),
+  PlatformSecuritySettings: require('./common/platformSecuritySettings'),
 };

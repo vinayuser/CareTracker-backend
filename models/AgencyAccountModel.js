@@ -37,6 +37,19 @@ const AgencyAccountSchema = new mongoose.Schema(
     passwordResetToken: { type: String, default: '', index: true },
     passwordResetExpires: { type: Date, default: null },
     lastLoginAt: { type: Date, default: null },
+    twoFactorEnabled: { type: Boolean, default: false },
+    totpSecret: { type: String, default: '' },
+    twoFactorConfirmedAt: { type: Date, default: null },
+    /** Hashed one-time backup codes: [{ hash, usedAt }] */
+    twoFactorBackupCodes: {
+      type: [{
+        hash: { type: String, required: true },
+        usedAt: { type: Date, default: null },
+      }],
+      default: [],
+    },
+    twoFactorResetToken: { type: String, default: '', index: true },
+    twoFactorResetExpires: { type: Date, default: null },
   },
   {
     timestamps: true,

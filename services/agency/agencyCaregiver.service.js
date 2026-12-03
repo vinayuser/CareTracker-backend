@@ -134,6 +134,7 @@ const formatCaregiver = async (account, agencyId, agencyName = '') => {
   client.agencyId = String(account.agencyId?._id || account.agencyId || '');
   client.agencyName = agencyName || await resolveAgencyName(agencyId || account.agencyId);
   client.role = client.role || 'CAREGIVER';
+  client.twoFactorEnabled = Boolean(account.twoFactorEnabled);
 
   const jobContext = await resolveJobContext(account, agencyId);
   await maybeBackfillCaregiverLinks(account, jobContext);

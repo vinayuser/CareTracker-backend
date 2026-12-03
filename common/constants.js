@@ -17,6 +17,7 @@ module.exports = {
       FORGOT_PASSWORD_SENT: 'If an account exists for that email, a reset link has been sent.',
       RESET_PASSWORD_SUCCESS: 'Password reset successfully. You can sign in now.',
       RESET_TOKEN_INVALID: 'This reset link is invalid or has expired.',
+      SESSION_EXTENDED: 'Session extended successfully',
     },
     DEVICE: {
       REGISTERED: 'Device registered for push notifications',
@@ -258,6 +259,9 @@ module.exports = {
     },
     EVV_SETTINGS: {
       UPDATED: 'EVV settings saved',
+    },
+    PLATFORM_SECURITY: {
+      UPDATED: 'Platform security settings saved',
     },
     AGENCY_SETTINGS: {
       UPDATED: 'Agency settings saved',

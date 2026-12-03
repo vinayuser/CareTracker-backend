@@ -1,6 +1,7 @@
 const Validation = require('../../validation/index');
 const constants = require('../../common/constants');
 const { AgencyCaregiverService } = require('../../services');
+const TwoFactorAdminService = require('../../services/common/twoFactorAdmin.service');
 
 module.exports.getStats = async (req, res, next) => {
   try {
@@ -64,6 +65,17 @@ module.exports.sendEmail = async (req, res, next) => {
     await Validation.Caregiver.sendEmail.validateAsync(req.body);
     const data = await AgencyCaregiverService.sendEmail(req, req.params.id, req.body);
     return res.success(constants.MESSAGE.CAREGIVER.EMAIL_SENT, data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+module.exports.resetTwoFactor = async (req, res, next) => {
+  try {
+    const data = await TwoFactorAdminService.resetAgencyAccountTwoFactor(req, {
+      roles: ['CAREGIVER'],
+    });
+    return res.success('Two-factor authentication reset for caregiver', data);
   } catch (error) {
     next(error);
   }

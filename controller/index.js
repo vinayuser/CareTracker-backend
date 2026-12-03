@@ -48,4 +48,5 @@ module.exports = {
   EmailPreferenceController: require('./common/EmailPreferenceController'),
   LegalPageController: require('./common/LegalPageController'),
   DemoEnquiryController: require('./common/DemoEnquiryController'),
+  PlatformSecuritySettingsController: require('./common/PlatformSecuritySettingsController'),
 };

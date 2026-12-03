@@ -21,9 +21,26 @@ const {
   assertLoginIdentifiersAvailable,
   assertUserIdAvailable,
 } = require('../../common/emailAvailability');
-const { sendPasswordResetEmail } = require('../common/mail.service');
+const { sendPasswordResetEmail, sendTwoFactorRecoveryEmail } = require('../common/mail.service');
+const {
+  encryptTotpSecret,
+  decryptTotpSecret,
+  generateTotpSecret,
+  buildTotpUri,
+  verifyTotpCode,
+  generateTotpQrDataUrl,
+  generateBackupCodes,
+  toStoredBackupCodes,
+  consumeBackupCode,
+  remainingBackupCodeCount,
+  clearTwoFactorFields,
+} = require('../../common/totp');
+const WebSessionService = require('../common/webSession.service');
+const { recordSecurityAudit } = require('../../common/securityAudit');
+const { getFrontendUrl } = require('../../common/functions');
 
 const RESET_TOKEN_TTL_MS = 60 * 60 * 1000;
+const usedTwoFactorChallenges = new Set();
 
 const createResetToken = () => crypto.randomBytes(32).toString('hex');
 
@@ -33,6 +50,7 @@ const formatAdminUser = (admin) => ({
   email: admin.email,
   role: admin.role || 'SUPER_ADMIN',
   status: admin.status || 'Active',
+  twoFactorEnabled: Boolean(admin.twoFactorEnabled),
   moduleAccess: isSuperAdminRole(admin.role)
     ? []
     : (admin.moduleAccess?.length
@@ -70,6 +88,7 @@ const formatAgencyUser = async (account) => {
     dateOfBirth: account.dateOfBirth || '',
     employeeId: account.employeeId || '',
     status: account.status || 'Active',
+    twoFactorEnabled: Boolean(account.twoFactorEnabled),
     jobTitle: '',
     department: '',
     profilePic: account.profilePicPath ? buildUploadUrl(account.profilePicPath) : '',
@@ -137,41 +156,30 @@ const ensureSessionJti = async (doc) => {
   return doc.jti;
 };
 
-const login = async (req) => {
-  const loginId = String(req.body.email || '').trim().toLowerCase();
-  if (!loginId) throw new Error(constants.MESSAGE.AUTH.INVALID_CREDENTIALS);
+const issueTwoFactorChallenge = (doc, accountType) => {
+  const challengeId = functions.generateRandomStringAndNumbers(24);
+  return {
+    requiresTwoFactor: true,
+    twoFactorToken: Auth.getTwoFactorPendingToken({
+      _id: doc._id,
+      accountType,
+      challengeId,
+    }),
+  };
+};
 
-  const admin = await Model.AdminModel.findOne({ email: loginId });
-  if (admin) {
-    if (admin.status === 'Inactive') throw new Error('Account is inactive');
-    await admin.authenticate(req.body.password);
-    // Reuse jti so existing device sessions stay valid (multi-device login).
-    await ensureSessionJti(admin);
-
-    const token = Auth.getToken({ _id: admin._id, jti: admin.jti, type: 'admin' });
-
-    return {
-      token,
-      user: formatAdminUser(admin),
-    };
+const completeAdminLogin = async (admin, req = null) => {
+  await ensureSessionJti(admin);
+  if (!req || WebSessionService.isWebClient(req)) {
+    await WebSessionService.touchSession('admin', admin._id, admin.jti);
   }
+  return {
+    token: Auth.getToken({ _id: admin._id, jti: admin.jti, type: 'admin' }),
+    user: formatAdminUser(admin),
+  };
+};
 
-  const account = await Model.AgencyAccountModel.findOne({
-    $or: [{ email: loginId }, { userId: loginId }],
-  }).populate('agencyId');
-
-  if (!account) throw new Error(constants.MESSAGE.AUTH.INVALID_CREDENTIALS);
-  if (account.status === 'Inactive') throw new Error('Account is inactive');
-  if (isAgencyLoginBlocked(account.agencyId)) {
-    throw new Error(constants.MESSAGE.AGENCY.LOGIN_BLOCKED);
-  }
-
-  try {
-    await account.authenticate(req.body.password);
-  } catch {
-    throw new Error(constants.MESSAGE.AUTH.INVALID_CREDENTIALS);
-  }
-  // Reuse jti so existing device sessions stay valid (multi-device login).
+const completeAgencyLogin = async (account, req = null) => {
   await ensureSessionJti(account);
 
   const isFirstLogin = !account.lastLoginAt;
@@ -194,12 +202,573 @@ const login = async (req) => {
     });
   }
 
+  if (!req || WebSessionService.isWebClient(req)) {
+    await WebSessionService.touchSession('agency', account._id, account.jti);
+  }
+
   const user = await formatAgencyUser(account);
   user.isFirstLogin = isFirstLogin;
 
   return {
     token: issueAgencyToken(account),
     user,
+  };
+};
+
+const login = async (req) => {
+  const loginId = String(req.body.email || '').trim().toLowerCase();
+  if (!loginId) throw new Error(constants.MESSAGE.AUTH.INVALID_CREDENTIALS);
+
+  const admin = await Model.AdminModel.findOne({ email: loginId });
+  if (admin) {
+    if (admin.status === 'Inactive') throw new Error('Account is inactive');
+    await admin.authenticate(req.body.password);
+    if (admin.twoFactorEnabled && admin.totpSecret) {
+      return issueTwoFactorChallenge(admin, 'admin');
+    }
+    return completeAdminLogin(admin, req);
+  }
+
+  const account = await Model.AgencyAccountModel.findOne({
+    $or: [{ email: loginId }, { userId: loginId }],
+  }).populate('agencyId');
+
+  if (!account) throw new Error(constants.MESSAGE.AUTH.INVALID_CREDENTIALS);
+  if (account.status === 'Inactive') throw new Error('Account is inactive');
+  if (isAgencyLoginBlocked(account.agencyId)) {
+    throw new Error(constants.MESSAGE.AGENCY.LOGIN_BLOCKED);
+  }
+
+  try {
+    await account.authenticate(req.body.password);
+  } catch {
+    throw new Error(constants.MESSAGE.AUTH.INVALID_CREDENTIALS);
+  }
+
+  if (account.twoFactorEnabled && account.totpSecret) {
+    return issueTwoFactorChallenge(account, 'agency');
+  }
+
+  return completeAgencyLogin(account, req);
+};
+
+const verifyTwoFactorLoginFactor = async (doc, { code, backupCode }) => {
+  const totp = String(code || '').trim();
+  const backup = String(backupCode || '').trim();
+
+  if (totp) {
+    const secret = decryptTotpSecret(doc.totpSecret);
+    if (!(await verifyTotpCode(secret, totp))) {
+      throw new Error('Invalid authenticator code');
+    }
+    return { method: 'totp' };
+  }
+
+  if (backup) {
+    if (!consumeBackupCode(doc, backup)) {
+      throw new Error('Invalid or already used backup code');
+    }
+    await doc.save();
+    return { method: 'backup_code' };
+  }
+
+  throw new Error('Authenticator code or backup code is required');
+};
+
+const loginWithTwoFactor = async (req) => {
+  const twoFactorToken = String(req.body.twoFactorToken || '').trim();
+  const code = String(req.body.code || '').trim();
+  const backupCode = String(req.body.backupCode || '').trim();
+  if (!twoFactorToken || (!code && !backupCode)) {
+    throw new Error('Authenticator code or backup code is required');
+  }
+
+  let decoded;
+  try {
+    decoded = Auth.verifyToken(twoFactorToken);
+  } catch {
+    throw new Error('Two-factor session expired. Please sign in again.');
+  }
+
+  if (decoded?.purpose !== '2fa' || decoded?.type !== '2fa_pending' || !decoded?._id) {
+    throw new Error('Invalid two-factor session');
+  }
+
+  const challengeId = String(decoded.challengeId || '');
+  if (challengeId && usedTwoFactorChallenges.has(challengeId)) {
+    throw new Error('This verification code was already used. Please sign in again.');
+  }
+
+  const accountType = decoded.accountType === 'admin' ? 'admin' : 'agency';
+  if (accountType === 'admin') {
+    const admin = await Model.AdminModel.findById(decoded._id);
+    if (!admin || admin.status === 'Inactive' || !admin.twoFactorEnabled || !admin.totpSecret) {
+      throw new Error(constants.MESSAGE.AUTH.INVALID_CREDENTIALS);
+    }
+    const verified = await verifyTwoFactorLoginFactor(admin, { code, backupCode });
+    if (challengeId) usedTwoFactorChallenges.add(challengeId);
+    if (verified.method === 'backup_code') {
+      await recordSecurityAudit({
+        action: '2fa.backup_used',
+        actorType: 'admin',
+        actorId: admin._id,
+        actorEmail: admin.email,
+        actorName: admin.name,
+        targetType: 'admin',
+        targetId: admin._id,
+        targetEmail: admin.email,
+        targetName: admin.name,
+        detail: 'Signed in with a one-time backup code',
+      });
+    }
+    return completeAdminLogin(admin, req);
+  }
+
+  const account = await Model.AgencyAccountModel.findById(decoded._id).populate('agencyId');
+  if (!account || account.status === 'Inactive' || !account.twoFactorEnabled || !account.totpSecret) {
+    throw new Error(constants.MESSAGE.AUTH.INVALID_CREDENTIALS);
+  }
+  if (isAgencyLoginBlocked(account.agencyId)) {
+    throw new Error(constants.MESSAGE.AGENCY.LOGIN_BLOCKED);
+  }
+  const verified = await verifyTwoFactorLoginFactor(account, { code, backupCode });
+  if (challengeId) usedTwoFactorChallenges.add(challengeId);
+  if (verified.method === 'backup_code') {
+    await recordSecurityAudit({
+      action: '2fa.backup_used',
+      actorType: 'agency',
+      actorId: account._id,
+      actorEmail: account.email,
+      actorName: account.fullName,
+      targetType: 'agency',
+      targetId: account._id,
+      targetEmail: account.email,
+      targetName: account.fullName,
+      agencyId: account.agencyId?._id || account.agencyId || null,
+      detail: 'Signed in with a one-time backup code',
+    });
+  }
+  return completeAgencyLogin(account, req);
+};
+
+/** Website activity ping — updates server idle clock without rotating the JWT. */
+const touchSessionActivity = async (req) => {
+  if (!WebSessionService.isWebClient(req)) {
+    return { ok: true, skipped: true };
+  }
+  const policy = await WebSessionService.getPolicy();
+  if (!policy.hipaaAutoLogoutEnabled) {
+    return { ok: true, skipped: true, ...policy };
+  }
+
+  const { kind, doc } = await resolveAuthedAccountDoc(req);
+  await ensureSessionJti(doc);
+  const accountType = kind === 'admin' ? 'admin' : 'agency';
+  const existing = await WebSessionService.ensureSession(accountType, doc._id, doc.jti);
+  const last = existing?.lastActivityAt ? new Date(existing.lastActivityAt).getTime() : Date.now();
+  const idleLimitMs = Math.max(60_000, Number(policy.idleTimeoutMinutes || 15) * 60_000);
+  const graceMs = Number(policy.graceSeconds || 30) * 1000;
+  const idleMs = Date.now() - last;
+
+  // During the keep-alive grace window only /keepalive may extend the session.
+  if (idleMs > idleLimitMs) {
+    return {
+      ok: true,
+      touched: false,
+      inGrace: idleMs <= idleLimitMs + graceMs,
+      hipaaAutoLogoutEnabled: true,
+      idleTimeoutMinutes: policy.idleTimeoutMinutes,
+      graceSeconds: policy.graceSeconds,
+      lastActivityAt: new Date(last).toISOString(),
+    };
+  }
+
+  const session = await WebSessionService.touchSession(accountType, doc._id, doc.jti);
+  return {
+    ok: true,
+    touched: true,
+    inGrace: false,
+    hipaaAutoLogoutEnabled: true,
+    idleTimeoutMinutes: policy.idleTimeoutMinutes,
+    graceSeconds: policy.graceSeconds,
+    lastActivityAt: session?.lastActivityAt?.toISOString?.() || new Date().toISOString(),
+  };
+};
+
+/** Website keep-alive: touch idle clock and issue a fresh JWT. */
+const keepAliveSession = async (req) => {
+  if (!WebSessionService.isWebClient(req)) {
+    throw new Error('Session keep-alive is only available for the website');
+  }
+
+  const policy = await WebSessionService.getPolicy();
+  const { kind, doc } = await resolveAuthedAccountDoc(req);
+  await ensureSessionJti(doc);
+
+  const accountType = kind === 'admin' ? 'admin' : 'agency';
+  await WebSessionService.touchSession(accountType, doc._id, doc.jti);
+
+  const token = kind === 'admin'
+    ? Auth.getToken({ _id: doc._id, jti: doc.jti, type: 'admin' })
+    : issueAgencyToken(doc);
+
+  const user = kind === 'admin'
+    ? formatAdminUser(doc)
+    : await formatAgencyUser(doc);
+
+  return {
+    token,
+    user,
+    session: {
+      hipaaAutoLogoutEnabled: Boolean(policy.hipaaAutoLogoutEnabled),
+      idleTimeoutMinutes: policy.idleTimeoutMinutes,
+      graceSeconds: policy.graceSeconds,
+      lastActivityAt: new Date().toISOString(),
+      appliesTo: 'web',
+    },
+  };
+};
+
+const getSessionStatus = async (req) => {
+  const policy = await WebSessionService.getPolicy();
+  if (!WebSessionService.isWebClient(req) || !policy.hipaaAutoLogoutEnabled) {
+    return {
+      ...policy,
+      active: true,
+      inGrace: false,
+      remainingIdleMs: null,
+      remainingGraceMs: null,
+    };
+  }
+
+  const { kind, doc } = await resolveAuthedAccountDoc(req);
+  await ensureSessionJti(doc);
+  const accountType = kind === 'admin' ? 'admin' : 'agency';
+  const session = await WebSessionService.ensureSession(accountType, doc._id, doc.jti);
+  const last = session?.lastActivityAt ? new Date(session.lastActivityAt).getTime() : Date.now();
+  const idleLimitMs = Math.max(60_000, Number(policy.idleTimeoutMinutes || 15) * 60_000);
+  const graceMs = Number(policy.graceSeconds || 30) * 1000;
+  const idleMs = Date.now() - last;
+  const inGrace = idleMs > idleLimitMs && idleMs <= idleLimitMs + graceMs;
+  const expired = idleMs > idleLimitMs + graceMs;
+
+  return {
+    ...policy,
+    active: !expired,
+    inGrace,
+    lastActivityAt: new Date(last).toISOString(),
+    remainingIdleMs: Math.max(0, idleLimitMs - idleMs),
+    remainingGraceMs: inGrace ? Math.max(0, idleLimitMs + graceMs - idleMs) : (expired ? 0 : graceMs),
+  };
+};
+
+const resolveAuthedAccountDoc = async (req) => {
+  if (req.super_admin) {
+    const admin = await Model.AdminModel.findById(req.super_admin._id || req.super_admin.id);
+    if (!admin) throw new Error(constants.MESSAGE.AUTH.UNAUTHORIZED);
+    return { kind: 'admin', doc: admin };
+  }
+  const accountPayload = req.agency_owner || req.hr || req.caregiver || req.client;
+  if (!accountPayload) throw new Error(constants.MESSAGE.AUTH.UNAUTHORIZED);
+  const account = await Model.AgencyAccountModel.findById(accountPayload._id || accountPayload.id);
+  if (!account || account.status === 'Inactive') {
+    throw new Error(constants.MESSAGE.AUTH.UNAUTHORIZED);
+  }
+  return { kind: 'agency', doc: account };
+};
+
+const setupTwoFactor = async (req) => {
+  const { doc } = await resolveAuthedAccountDoc(req);
+  if (doc.twoFactorEnabled) {
+    throw new Error('Two-factor authentication is already enabled');
+  }
+
+  const secret = generateTotpSecret();
+  const label = doc.email || doc.userId || 'user';
+  const otpauthUrl = buildTotpUri(label, secret);
+  const qrCodeDataUrl = await generateTotpQrDataUrl(otpauthUrl);
+
+  doc.totpSecret = encryptTotpSecret(secret);
+  doc.twoFactorEnabled = false;
+  doc.twoFactorConfirmedAt = null;
+  await doc.save();
+
+  return {
+    secret,
+    otpauthUrl,
+    qrCodeDataUrl,
+  };
+};
+
+const verifyTwoFactorSetup = async (req) => {
+  const { kind, doc } = await resolveAuthedAccountDoc(req);
+  if (!doc.totpSecret) {
+    throw new Error('Start two-factor setup first');
+  }
+  const secret = decryptTotpSecret(doc.totpSecret);
+  if (!(await verifyTotpCode(secret, req.body.code))) {
+    throw new Error('Invalid authenticator code');
+  }
+
+  const backupCodes = generateBackupCodes(10);
+  doc.twoFactorEnabled = true;
+  doc.twoFactorConfirmedAt = new Date();
+  doc.twoFactorBackupCodes = toStoredBackupCodes(backupCodes);
+  doc.twoFactorResetToken = '';
+  doc.twoFactorResetExpires = null;
+  await doc.save();
+
+  await recordSecurityAudit({
+    action: '2fa.enabled',
+    actorType: kind,
+    actorId: doc._id,
+    actorEmail: doc.email,
+    actorName: doc.name || doc.fullName || '',
+    targetType: kind,
+    targetId: doc._id,
+    targetEmail: doc.email,
+    targetName: doc.name || doc.fullName || '',
+    agencyId: kind === 'agency' ? (doc.agencyId || null) : null,
+    detail: 'Two-factor authentication enabled; backup codes issued',
+  });
+
+  return {
+    enabled: true,
+    backupCodes,
+    backupCodesRemaining: backupCodes.length,
+  };
+};
+
+const disableTwoFactor = async (req) => {
+  const { kind, doc } = await resolveAuthedAccountDoc(req);
+  if (!doc.twoFactorEnabled) {
+    throw new Error('Two-factor authentication is not enabled');
+  }
+
+  try {
+    await doc.authenticate(req.body.password);
+  } catch {
+    throw new Error('Password is incorrect');
+  }
+
+  const secret = decryptTotpSecret(doc.totpSecret);
+  if (!(await verifyTotpCode(secret, req.body.code))) {
+    throw new Error('Invalid authenticator code');
+  }
+
+  clearTwoFactorFields(doc);
+  await doc.save();
+
+  await recordSecurityAudit({
+    action: '2fa.disabled',
+    actorType: kind,
+    actorId: doc._id,
+    actorEmail: doc.email,
+    actorName: doc.name || doc.fullName || '',
+    targetType: kind,
+    targetId: doc._id,
+    targetEmail: doc.email,
+    targetName: doc.name || doc.fullName || '',
+    agencyId: kind === 'agency' ? (doc.agencyId || null) : null,
+    detail: 'Two-factor authentication disabled by account owner',
+  });
+
+  return { enabled: false };
+};
+
+const TWO_FACTOR_RESET_TTL_MS = 60 * 60 * 1000;
+
+const resolvePendingTwoFactorAccount = async (twoFactorToken) => {
+  let decoded;
+  try {
+    decoded = Auth.verifyToken(String(twoFactorToken || '').trim());
+  } catch {
+    throw new Error('Two-factor session expired. Please sign in again.');
+  }
+  if (decoded?.purpose !== '2fa' || decoded?.type !== '2fa_pending' || !decoded?._id) {
+    throw new Error('Invalid two-factor session');
+  }
+  if (decoded.accountType === 'admin') {
+    const admin = await Model.AdminModel.findById(decoded._id);
+    if (!admin || admin.status === 'Inactive' || !admin.twoFactorEnabled) {
+      throw new Error(constants.MESSAGE.AUTH.INVALID_CREDENTIALS);
+    }
+    return { kind: 'admin', doc: admin };
+  }
+  const account = await Model.AgencyAccountModel.findById(decoded._id).populate('agencyId');
+  if (!account || account.status === 'Inactive' || !account.twoFactorEnabled) {
+    throw new Error(constants.MESSAGE.AUTH.INVALID_CREDENTIALS);
+  }
+  if (isAgencyLoginBlocked(account.agencyId)) {
+    throw new Error(constants.MESSAGE.AGENCY.LOGIN_BLOCKED);
+  }
+  return { kind: 'agency', doc: account };
+};
+
+/** After password login challenge — email a time-limited 2FA reset link. */
+const requestTwoFactorEmailRecovery = async (req) => {
+  const twoFactorToken = String(req.body.twoFactorToken || '').trim();
+  const email = String(req.body.email || '').trim().toLowerCase();
+  const password = String(req.body.password || '');
+
+  let kind;
+  let doc;
+
+  if (twoFactorToken) {
+    ({ kind, doc } = await resolvePendingTwoFactorAccount(twoFactorToken));
+  } else if (email && password) {
+    const admin = await Model.AdminModel.findOne({ email });
+    if (admin) {
+      if (admin.status === 'Inactive' || !admin.twoFactorEnabled) {
+        return { sent: true };
+      }
+      try {
+        await admin.authenticate(password);
+      } catch {
+        return { sent: true };
+      }
+      kind = 'admin';
+      doc = admin;
+    } else {
+      const account = await Model.AgencyAccountModel.findOne({
+        $or: [{ email }, { userId: email }],
+      }).populate('agencyId');
+      if (!account || account.status === 'Inactive' || !account.twoFactorEnabled) {
+        return { sent: true };
+      }
+      if (isAgencyLoginBlocked(account.agencyId)) {
+        return { sent: true };
+      }
+      try {
+        await account.authenticate(password);
+      } catch {
+        return { sent: true };
+      }
+      kind = 'agency';
+      doc = account;
+    }
+  } else {
+    throw new Error('Sign-in session or email and password are required');
+  }
+
+  const resetToken = crypto.randomBytes(32).toString('hex');
+  doc.twoFactorResetToken = resetToken;
+  doc.twoFactorResetExpires = new Date(Date.now() + TWO_FACTOR_RESET_TTL_MS);
+  await doc.save();
+
+  const resetUrl = `${getFrontendUrl(req)}/reset-2fa?token=${encodeURIComponent(resetToken)}`;
+  try {
+    await sendTwoFactorRecoveryEmail({
+      to: doc.email,
+      name: doc.name || doc.fullName || '',
+      resetUrl,
+      expiresAt: doc.twoFactorResetExpires,
+      req,
+    });
+  } catch (error) {
+    console.error('[2fa-recovery] email failed', error.message);
+  }
+
+  await recordSecurityAudit({
+    action: '2fa.recovery_email',
+    actorType: kind,
+    actorId: doc._id,
+    actorEmail: doc.email,
+    actorName: doc.name || doc.fullName || '',
+    targetType: kind,
+    targetId: doc._id,
+    targetEmail: doc.email,
+    targetName: doc.name || doc.fullName || '',
+    agencyId: kind === 'agency' ? (doc.agencyId?._id || doc.agencyId || null) : null,
+    detail: 'Two-factor recovery email requested',
+  });
+
+  return { sent: true };
+};
+
+const confirmTwoFactorEmailRecovery = async (req) => {
+  const token = String(req.body.token || '').trim();
+  if (!token) throw new Error('Recovery token is required');
+
+  const now = new Date();
+  let kind = 'admin';
+  let doc = await Model.AdminModel.findOne({
+    twoFactorResetToken: token,
+    twoFactorResetExpires: { $gt: now },
+  });
+  if (!doc) {
+    kind = 'agency';
+    doc = await Model.AgencyAccountModel.findOne({
+      twoFactorResetToken: token,
+      twoFactorResetExpires: { $gt: now },
+    });
+  }
+  if (!doc) {
+    throw new Error('This recovery link is invalid or has expired.');
+  }
+
+  clearTwoFactorFields(doc);
+  await doc.save();
+
+  await recordSecurityAudit({
+    action: '2fa.reset',
+    actorType: kind,
+    actorId: doc._id,
+    actorEmail: doc.email,
+    actorName: doc.name || doc.fullName || '',
+    targetType: kind,
+    targetId: doc._id,
+    targetEmail: doc.email,
+    targetName: doc.name || doc.fullName || '',
+    agencyId: kind === 'agency' ? (doc.agencyId || null) : null,
+    detail: 'Two-factor authentication cleared via email recovery link',
+    meta: { method: 'email_recovery' },
+  });
+
+  return { reset: true, message: 'Two-factor authentication has been disabled. You can sign in and set it up again.' };
+};
+
+/**
+ * Admin / agency-owner assisted reset.
+ * actor: { type, id, email, name }
+ */
+const resetTwoFactorForAccount = async ({ kind, doc, actor, detail }) => {
+  if (!doc) throw new Error(constants.MESSAGE.USER.NOT_FOUND);
+  if (!doc.twoFactorEnabled && !doc.totpSecret) {
+    return { reset: true, alreadyDisabled: true };
+  }
+
+  clearTwoFactorFields(doc);
+  await doc.save();
+
+  await recordSecurityAudit({
+    action: '2fa.reset',
+    actorType: actor?.type || '',
+    actorId: actor?.id || null,
+    actorEmail: actor?.email || '',
+    actorName: actor?.name || '',
+    targetType: kind,
+    targetId: doc._id,
+    targetEmail: doc.email || '',
+    targetName: doc.name || doc.fullName || '',
+    agencyId: kind === 'agency' ? (doc.agencyId?._id || doc.agencyId || null) : null,
+    detail: detail || 'Two-factor authentication reset by administrator',
+    meta: { method: 'admin_reset' },
+  });
+
+  return {
+    reset: true,
+    alreadyDisabled: false,
+    twoFactorEnabled: false,
+  };
+};
+
+const getTwoFactorStatus = async (req) => {
+  const { doc } = await resolveAuthedAccountDoc(req);
+  return {
+    enabled: Boolean(doc.twoFactorEnabled),
+    confirmedAt: doc.twoFactorConfirmedAt || null,
+    backupCodesRemaining: remainingBackupCodeCount(doc),
   };
 };
 
@@ -538,10 +1107,21 @@ const resetPassword = async (payload = {}) => {
 
 module.exports = {
   login,
+  loginWithTwoFactor,
   getMe,
   checkLoginIdAvailability,
   updateProfile,
   changePassword,
   forgotPassword,
   resetPassword,
+  getTwoFactorStatus,
+  setupTwoFactor,
+  verifyTwoFactorSetup,
+  disableTwoFactor,
+  requestTwoFactorEmailRecovery,
+  confirmTwoFactorEmailRecovery,
+  resetTwoFactorForAccount,
+  touchSessionActivity,
+  keepAliveSession,
+  getSessionStatus,
 };

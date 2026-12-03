@@ -29,4 +29,27 @@ module.exports = {
     token: Joi.string().trim().min(10).required(),
     password: strongPasswordSchema(true),
   }),
+  loginTwoFactor: Joi.object({
+    twoFactorToken: Joi.string().trim().min(20).required(),
+    code: Joi.string().trim().pattern(/^[0-9]{6}$/).optional()
+      .messages({ 'string.pattern.base': 'Enter the 6-digit authenticator code' }),
+    backupCode: Joi.string().trim().min(8).max(24).optional(),
+  }).or('code', 'backupCode'),
+  verifyTwoFactorSetup: Joi.object({
+    code: Joi.string().trim().pattern(/^[0-9]{6}$/).required()
+      .messages({ 'string.pattern.base': 'Enter the 6-digit authenticator code' }),
+  }),
+  disableTwoFactor: Joi.object({
+    password: Joi.string().required(),
+    code: Joi.string().trim().pattern(/^[0-9]{6}$/).required()
+      .messages({ 'string.pattern.base': 'Enter the 6-digit authenticator code' }),
+  }),
+  requestTwoFactorRecovery: Joi.object({
+    twoFactorToken: Joi.string().trim().min(20).optional(),
+    email: Joi.string().trim().min(1).optional(),
+    password: Joi.string().optional(),
+  }).or('twoFactorToken', 'email'),
+  confirmTwoFactorRecovery: Joi.object({
+    token: Joi.string().trim().min(10).required(),
+  }),
 };

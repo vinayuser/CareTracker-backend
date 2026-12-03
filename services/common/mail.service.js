@@ -1515,6 +1515,59 @@ const sendPasswordResetEmail = async ({
   return sendMail({ to, subject, html, text });
 };
 
+const sendTwoFactorRecoveryEmail = async ({
+  to,
+  name,
+  resetUrl,
+  expiresAt,
+  req,
+}) => {
+  const subject = 'Reset your Caretraqer authenticator (2FA)';
+  const displayName = name || 'there';
+  const expiry = expiresAt ? formatDateTimeInZone(expiresAt, 'UTC') : null;
+  const link = resetUrl || `${getFrontendUrl(req)}/reset-2fa`;
+  const expiryLine = expiry
+    ? `For your security, this link works for about 1 hour (until ${expiry}).`
+    : 'For your security, this link works for about 1 hour.';
+
+  const text = [
+    `Hello ${displayName},`,
+    '',
+    'We received a request to reset two-factor authentication on your Caretraqer account.',
+    '',
+    `Reset 2FA: ${link}`,
+    expiryLine,
+    '',
+    'After you open the link, 2FA will be turned off and you can sign in with your password, then set up a new authenticator.',
+    '',
+    'If you did not request this, you can ignore this email — your 2FA stays enabled.',
+    '',
+    'Thank you,',
+    'Caretraqer',
+  ].join('\n');
+
+  const html = wrapEmail('Reset authenticator (2FA)', `
+    <p style="margin:0 0 12px;">Hello ${escapeHtml(displayName)},</p>
+    <p style="margin:0 0 12px;">
+      We received a request to reset two-factor authentication on your Caretraqer account.
+      Click the button below to disable 2FA so you can sign in and set up a new authenticator app.
+    </p>
+    ${ctaButton(link, 'Reset two-factor authentication')}
+    <p style="margin:12px 0 0;font-size:13px;color:#94a3b8;">
+      ${escapeHtml(expiryLine)}
+    </p>
+    <p style="margin:16px 0 0;font-size:13px;color:#64748b;">
+      Or copy this link:<br />
+      <a href="${escapeHtml(link)}" style="color:${PRIMARY};word-break:break-all;">${escapeHtml(link)}</a>
+    </p>
+    <p style="margin:20px 0 0;font-size:13px;color:#94a3b8;">
+      If you did not request this, ignore this email — your 2FA remains enabled.
+    </p>
+  `);
+
+  return sendMail({ to, subject, html, text });
+};
+
 const assignmentDetailsHtml = ({
   agencyName,
   clientName,
@@ -1730,6 +1783,7 @@ module.exports = {
   sendScheduleAssignedEmail,
   sendDemoEnquiryEmail,
   sendPasswordResetEmail,
+  sendTwoFactorRecoveryEmail,
   sendReportReminderEmail,
   isConfigured,
 };

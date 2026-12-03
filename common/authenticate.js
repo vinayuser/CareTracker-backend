@@ -1,6 +1,7 @@
 const jwt = require('jsonwebtoken');
 const Model = require('../models/index');
 const { isAgencyLoginBlocked } = require('./agencyVisibility');
+const WebSessionService = require('../services/common/webSession.service');
 
 const tokenBlacklist = new Set();
 
@@ -42,6 +43,17 @@ module.exports.authenticate = (...args) => async (req, res, next) => {
 
     if (!decoded && roles.includes('guest')) {
       return next();
+    }
+
+    // Pending 2FA challenge tokens must never authorize protected routes.
+    if (decoded?.purpose === '2fa' || decoded?.type === '2fa_pending') {
+      return res.status(401).send({
+        statusCode: 401,
+        message: 'Two-factor authentication required',
+        data: {},
+        status: 0,
+        isSessionExpired: true,
+      });
     }
 
     if (decoded != null && roles.includes(PORTAL_ROLES.super_admin)) {
@@ -86,6 +98,27 @@ module.exports.authenticate = (...args) => async (req, res, next) => {
       });
     }
 
+    const accountType = role === PORTAL_ROLES.super_admin ? 'admin' : 'agency';
+    const idleResult = await WebSessionService.enforceWebIdle(req, {
+      accountType,
+      accountId: doc._id,
+      jti: decoded?.jti || doc.jti,
+    });
+    if (!idleResult.ok) {
+      return res.status(401).send({
+        statusCode: 401,
+        message: idleResult.message || 'Your session timed out due to inactivity. Please sign in again.',
+        data: {
+          code: idleResult.code || 'SESSION_IDLE_EXPIRED',
+          appliesTo: 'web',
+        },
+        status: 0,
+        isSessionExpired: true,
+        isIdleTimeout: true,
+      });
+    }
+
+    req.webSession = idleResult;
     if (role) req[role] = doc.toJSON();
     next();
   } catch (error) {
@@ -104,11 +137,23 @@ module.exports.authenticate = (...args) => async (req, res, next) => {
   }
 };
 
-/** Absolute session lifetime for issued JWTs (idle timeout is enforced client-side). */
+/**
+ * Absolute session lifetime for issued JWTs (shared by website + mobile app APIs).
+ * HIPAA idle is enforced for website clients via WebSession last-activity checks;
+ * mobile/app clients (no web client headers) skip that path.
+ */
 module.exports.getToken = (data) =>
   jwt.sign(data, process.env.JWT_TOKEN_KEY, {
     expiresIn: process.env.JWT_EXPIRES_IN || '12h',
   });
+
+/** Short-lived challenge token after password login when 2FA is enabled. */
+module.exports.getTwoFactorPendingToken = (data) =>
+  jwt.sign(
+    { ...data, purpose: '2fa', type: '2fa_pending' },
+    process.env.JWT_TOKEN_KEY,
+    { expiresIn: process.env.JWT_2FA_EXPIRES_IN || '5m' },
+  );
 
 module.exports.verifyToken = (token) => jwt.verify(token, process.env.JWT_TOKEN_KEY);
 

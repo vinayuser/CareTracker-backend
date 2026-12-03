@@ -2636,12 +2636,22 @@ const mmddFromDob = (dob) => {
 
 const upcomingBirthdayKeys = (fromDateKey, days = 7) => {
   const keys = new Set();
+  const keyToOffset = new Map();
   for (let i = 0; i < days; i += 1) {
     const key = addDaysToDateKey(fromDateKey, i);
     const [, m, d] = key.split('-');
-    keys.add(`${m}-${d}`);
+    const mmdd = `${m}-${d}`;
+    keys.add(mmdd);
+    if (!keyToOffset.has(mmdd)) keyToOffset.set(mmdd, { offset: i, dateKey: key });
   }
-  return keys;
+  return { keys, keyToOffset };
+};
+
+const formatBirthdayLabel = (dateKey) => {
+  if (!dateKey) return '';
+  const d = new Date(`${dateKey}T12:00:00`);
+  if (Number.isNaN(d.getTime())) return dateKey;
+  return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
 };
 
 const getAgencyDashboard = async (req) => {
@@ -2675,8 +2685,8 @@ const getAgencyDashboard = async (req) => {
     assessments,
     pendingApprovalVisits,
   ] = await Promise.all([
-    Model.ClientModel.find({ agencyId }).select('status dateOfBirth firstName lastName'),
-    Model.AgencyAccountModel.find({ agencyId, role: 'CAREGIVER' }).select('status fullName'),
+    Model.ClientModel.find({ agencyId }).select('status dateOfBirth firstName lastName preferredName clientCode phone email'),
+    Model.AgencyAccountModel.find({ agencyId, role: 'CAREGIVER' }).select('status fullName dateOfBirth phone email employeeId'),
     Model.VisitModel.find({ agencyId, scheduledDate: todayKey }).sort({ scheduledStartAt: 1 }),
     Model.VisitModel.find({
       agencyId,
@@ -2817,11 +2827,59 @@ const getAgencyDashboard = async (req) => {
     .sort((a, b) => b.hours - a.hours)
     .slice(0, 6);
 
-  const birthdayKeys = upcomingBirthdayKeys(todayKey, 7);
-  const upcomingBirthdays = clients.filter((c) => {
+  const { keys: birthdayKeys, keyToOffset } = upcomingBirthdayKeys(todayKey, 7);
+  const upcomingBirthdayPeople = [];
+
+  clients.forEach((c) => {
     const mmdd = mmddFromDob(c.dateOfBirth);
-    return mmdd && birthdayKeys.has(mmdd);
-  }).length;
+    if (!mmdd || !birthdayKeys.has(mmdd)) return;
+    const hit = keyToOffset.get(mmdd) || { offset: 0, dateKey: todayKey };
+    const name = `${c.firstName || ''} ${c.lastName || ''}`.trim()
+      || c.preferredName
+      || 'Client';
+    upcomingBirthdayPeople.push({
+      id: String(c._id),
+      type: 'client',
+      name,
+      preferredName: c.preferredName || '',
+      initials: initialsFromName(name),
+      code: c.clientCode || '',
+      phone: c.phone || '',
+      email: c.email || '',
+      status: c.status || '',
+      dateOfBirth: c.dateOfBirth || '',
+      birthdayDate: hit.dateKey,
+      birthdayLabel: formatBirthdayLabel(hit.dateKey),
+      daysUntil: hit.offset,
+      when: hit.offset === 0 ? 'Today' : hit.offset === 1 ? 'Tomorrow' : `In ${hit.offset} days`,
+    });
+  });
+
+  caregivers.forEach((c) => {
+    const mmdd = mmddFromDob(c.dateOfBirth);
+    if (!mmdd || !birthdayKeys.has(mmdd)) return;
+    const hit = keyToOffset.get(mmdd) || { offset: 0, dateKey: todayKey };
+    const name = c.fullName || 'Caregiver';
+    upcomingBirthdayPeople.push({
+      id: String(c._id),
+      type: 'caregiver',
+      name,
+      preferredName: '',
+      initials: initialsFromName(name),
+      code: c.employeeId || '',
+      phone: c.phone || '',
+      email: c.email || '',
+      status: c.status || '',
+      dateOfBirth: c.dateOfBirth || '',
+      birthdayDate: hit.dateKey,
+      birthdayLabel: formatBirthdayLabel(hit.dateKey),
+      daysUntil: hit.offset,
+      when: hit.offset === 0 ? 'Today' : hit.offset === 1 ? 'Tomorrow' : `In ${hit.offset} days`,
+    });
+  });
+
+  upcomingBirthdayPeople.sort((a, b) => a.daysUntil - b.daysUntil || a.name.localeCompare(b.name));
+  const upcomingBirthdays = upcomingBirthdayPeople.length;
 
   const enrollmentPending = enrollments.filter((e) => ['Pending', 'Submitted', 'Rejected'].includes(e.status)).length;
   const enrollmentSubmitted = enrollments.filter((e) => e.status === 'Submitted').length;
@@ -2855,9 +2913,11 @@ const getAgencyDashboard = async (req) => {
     });
   }
   if (upcomingBirthdays > 0) {
+    const previewNames = upcomingBirthdayPeople.slice(0, 2).map((p) => p.name).join(', ');
+    const more = upcomingBirthdays > 2 ? ` +${upcomingBirthdays - 2} more` : '';
     alerts.push({
       id: 'birthdays',
-      text: `${upcomingBirthdays} client${upcomingBirthdays === 1 ? '' : 's'} with upcoming birthdays`,
+      text: `${upcomingBirthdays} upcoming birthday${upcomingBirthdays === 1 ? '' : 's'}: ${previewNames}${more}`,
       type: 'info',
       link: '/agency/clients',
     });
@@ -2955,6 +3015,7 @@ const getAgencyDashboard = async (req) => {
     alerts: alerts.slice(0, 5),
     widgets: {
       upcoming_birthdays: upcomingBirthdays,
+      upcoming_birthday_people: upcomingBirthdayPeople,
       pending_evv_approvals: pendingApprovalVisits.length,
       pending_enrollments: enrollmentPending,
       submitted_enrollments: enrollmentSubmitted,

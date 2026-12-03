@@ -99,6 +99,7 @@ const formatUser = (account, extras = {}) => ({
   employeeId: account.employeeId || '',
   agencyId: String(account.agencyId || extras.agencyId || ''),
   agencyName: extras.agencyName || '',
+  twoFactorEnabled: Boolean(account.twoFactorEnabled),
 });
 
 const countCreatedInRange = (agencyId, roles, status, start, end) => {

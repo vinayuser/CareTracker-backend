@@ -1,6 +1,7 @@
 const Validation = require('../../validation/index');
 const constants = require('../../common/constants');
 const { ClientService } = require('../../services');
+const TwoFactorAdminService = require('../../services/common/twoFactorAdmin.service');
 
 module.exports.getStats = async (req, res, next) => {
   try {
@@ -81,6 +82,15 @@ module.exports.setPassword = async (req, res, next) => {
     await Validation.Client.setPassword.validateAsync(req.body);
     const data = await ClientService.setPassword(req, req.params.id, req.body.password);
     return res.success(constants.MESSAGE.CLIENT.PASSWORD_UPDATED, data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+module.exports.resetTwoFactor = async (req, res, next) => {
+  try {
+    const data = await TwoFactorAdminService.resetAgencyClientTwoFactor(req);
+    return res.success('Two-factor authentication reset for client', data);
   } catch (error) {
     next(error);
   }

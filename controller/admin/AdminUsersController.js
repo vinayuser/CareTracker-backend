@@ -1,5 +1,6 @@
 const constants = require('../../common/constants');
 const AdminUsersService = require('../../services/admin/adminUsers.service');
+const TwoFactorAdminService = require('../../services/common/twoFactorAdmin.service');
 
 const requireAgencyId = (agencyId) => {
   if (!agencyId) {
@@ -87,6 +88,15 @@ module.exports.updateStatus = async (req, res, next) => {
       status,
     );
     return res.success(constants.MESSAGE.SUCCESS, data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+module.exports.resetTwoFactor = async (req, res, next) => {
+  try {
+    const data = await TwoFactorAdminService.resetPlatformUserTwoFactor(req);
+    return res.success('Two-factor authentication reset for user', data);
   } catch (error) {
     next(error);
   }

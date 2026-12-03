@@ -38,6 +38,7 @@ const formatTeamMember = (admin) => {
     createdAt: client.createdAt,
     joinedOn: toIsoDate(client.createdAt),
     createdBy: client.createdBy ? String(client.createdBy) : '',
+    twoFactorEnabled: Boolean(admin.twoFactorEnabled ?? client.twoFactorEnabled),
   };
 };
 
