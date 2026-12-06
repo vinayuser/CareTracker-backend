@@ -64,6 +64,16 @@ const AgencySchema = new mongoose.Schema(
     registeredAt: { type: String, default: () => new Date().toISOString().split('T')[0] },
     iconColor: { type: String, default: 'bg-blue-100 text-blue-600' },
     logoPath: { type: String, default: '' },
+    /** Platform admin entitlement — when true, agency can use Caretraqer LMS. */
+    lmsEnabled: { type: Boolean, default: false },
+    /** Shared LMS certificate branding (logo + watermark) reused across all courses. */
+    lmsBranding: {
+      logoPath: { type: String, default: '' },
+      logoName: { type: String, default: '' },
+      watermarkPath: { type: String, default: '' },
+      watermarkName: { type: String, default: '' },
+      watermarkOpacity: { type: Number, default: 0.12, min: 0, max: 1 },
+    },
   },
   {
     timestamps: true,

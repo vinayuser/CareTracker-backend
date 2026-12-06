@@ -373,13 +373,14 @@ const getAll = async () => {
 /** Lightweight dropdown list — id + name (+ status for badges). Excludes archived. */
 const getOptions = async () => {
   const agencies = await Model.AgencyModel.find(notArchivedFilter())
-    .select('name status')
+    .select('name status lmsEnabled')
     .sort({ name: 1 })
     .lean();
   return agencies.map((agency) => ({
     id: String(agency._id),
     name: agency.name || '',
     status: agency.status || 'Active',
+    lmsEnabled: Boolean(agency.lmsEnabled),
   }));
 };
 
@@ -909,7 +910,12 @@ const update = async (id, payload) => {
     throw new Error('Use Agency Lifecycle to archive an agency');
   }
 
-  const agency = await Model.AgencyModel.findByIdAndUpdate(id, payload, { new: true });
+  const nextPayload = { ...payload };
+  if (Object.prototype.hasOwnProperty.call(nextPayload, 'lmsEnabled')) {
+    nextPayload.lmsEnabled = Boolean(nextPayload.lmsEnabled);
+  }
+
+  const agency = await Model.AgencyModel.findByIdAndUpdate(id, nextPayload, { new: true });
   if (!agency) throw new Error(constants.MESSAGE.AGENCY.NOT_FOUND);
 
   const nextPlanId = agency.subscriptionPlanId ? String(agency.subscriptionPlanId) : '';

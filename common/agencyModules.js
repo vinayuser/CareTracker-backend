@@ -54,6 +54,10 @@ const MODULE_GROUPS = [
       'AGENCY_EMAIL_SETTINGS',
     ],
   },
+  {
+    title: 'Learning',
+    keys: ['AGENCY_LMS_COURSES', 'AGENCY_LMS_BUILDER', 'AGENCY_LMS_BRANDING'],
+  },
 ];
 
 const MODULE_LABELS = {
@@ -85,6 +89,9 @@ const MODULE_LABELS = {
   AGENCY_EMAIL_LISTS: 'Lists & Segments',
   AGENCY_EMAIL_IMPORT: 'Import Contacts',
   AGENCY_EMAIL_SETTINGS: 'Marketing Settings',
+  AGENCY_LMS_COURSES: 'LMS Courses',
+  AGENCY_LMS_BUILDER: 'AI Course Builder',
+  AGENCY_LMS_BRANDING: 'Certificate branding',
 };
 
 const HR_ASSIGNABLE_MODULES = [...new Set(MODULE_GROUPS.flatMap((group) => group.keys))];

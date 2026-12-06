@@ -43,4 +43,7 @@ module.exports = {
   PlatformSecuritySettingsModel: require('./PlatformSecuritySettingsModel'),
   WebSessionModel: require('./WebSessionModel'),
   SecurityAuditLogModel: require('./SecurityAuditLogModel'),
+  LmsCourseModel: require('./LmsCourseModel'),
+  LmsEnrollmentModel: require('./LmsEnrollmentModel'),
+  LmsCertificateModel: require('./LmsCertificateModel'),
 };

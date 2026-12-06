@@ -16,6 +16,7 @@ module.exports = {
   SubscriptionPlanController: require('./admin/SubscriptionPlanController'),
   InvitationController: require('./admin/InvitationController'),
   AdminDashboardController: require('./admin/AdminDashboardController'),
+  AdminLmsController: require('./admin/AdminLmsController'),
   AdminCaregiverActivityController: require('./admin/AdminCaregiverActivityController'),
   RegistrationController: require('./registration/RegistrationController'),
   HrStaffController: require('./agency/HrStaffController'),
@@ -49,4 +50,5 @@ module.exports = {
   LegalPageController: require('./common/LegalPageController'),
   DemoEnquiryController: require('./common/DemoEnquiryController'),
   PlatformSecuritySettingsController: require('./common/PlatformSecuritySettingsController'),
+  LmsController: require('./agency/LmsController'),
 };

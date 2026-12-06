@@ -89,6 +89,7 @@ const formatAgencyUser = async (account) => {
     employeeId: account.employeeId || '',
     status: account.status || 'Active',
     twoFactorEnabled: Boolean(account.twoFactorEnabled),
+    lmsEnabled: Boolean(account.agencyId?.lmsEnabled),
     jobTitle: '',
     department: '',
     profilePic: account.profilePicPath ? buildUploadUrl(account.profilePicPath) : '',

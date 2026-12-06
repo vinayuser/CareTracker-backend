@@ -162,6 +162,10 @@ router.get('/subscription-plans/active', Controller.SubscriptionPlanController.g
 
 // Super admin — /api/admin/*
 router.get('/admin/dashboard', Auth.authenticate('super_admin'), Controller.AdminDashboardController.getDashboard);
+router.get('/admin/lms/overview', Auth.authenticate('super_admin'), Controller.AdminLmsController.getOverview);
+router.get('/admin/lms/courses', Auth.authenticate('super_admin'), Controller.AdminLmsController.listCourses);
+router.get('/admin/lms/enrollments', Auth.authenticate('super_admin'), Controller.AdminLmsController.listEnrollments);
+router.get('/admin/lms/certificates', Auth.authenticate('super_admin'), Controller.AdminLmsController.listCertificates);
 router.get('/admin/audit-logs/caregivers', Auth.authenticate('super_admin'), Controller.AdminCaregiverActivityController.getCaregivers);
 router.get('/admin/audit-logs', Auth.authenticate('super_admin'), Controller.AdminCaregiverActivityController.getLogs);
 router.get('/admin/agencies', Auth.authenticate('super_admin'), Controller.AgencyController.getAll);
@@ -440,6 +444,37 @@ router.get('/agency/subscription', Auth.authenticate('agency_owner'), Controller
 router.post('/agency/subscription/payment/intent', Auth.authenticate('agency_owner'), Controller.AgencySubscriptionController.createPaymentIntent);
 router.post('/agency/subscription/payment/confirm', Auth.authenticate('agency_owner'), Controller.AgencySubscriptionController.confirm);
 
+/** Caretraqer LMS — agency-owned courses (gated by Agency.lmsEnabled) */
+router.get('/agency/lms/courses', Auth.authenticate('agency_owner', 'hr'), Controller.LmsController.listCourses);
+router.post('/agency/lms/courses', Auth.authenticate('agency_owner', 'hr'), Controller.LmsController.createCourse);
+router.get('/agency/lms/courses/:id', Auth.authenticate('agency_owner', 'hr'), Controller.LmsController.getCourse);
+router.put('/agency/lms/courses/:id', Auth.authenticate('agency_owner', 'hr'), Controller.LmsController.updateCourse);
+router.post('/agency/lms/courses/:id/publish', Auth.authenticate('agency_owner', 'hr'), Controller.LmsController.publishCourse);
+router.delete('/agency/lms/courses/:id', Auth.authenticate('agency_owner', 'hr'), Controller.LmsController.removeCourse);
+router.get('/agency/lms/courses/:id/enrollments', Auth.authenticate('agency_owner', 'hr'), Controller.LmsController.listEnrollments);
+router.post('/agency/lms/courses/:id/enrollments', Auth.authenticate('agency_owner', 'hr'), Controller.LmsController.enrollCaregivers);
+router.post('/agency/lms/courses/:id/certificates/sign', Auth.authenticate('agency_owner', 'hr'), Controller.LmsController.signCertificate);
+router.post(
+  '/agency/lms/courses/:id/certificate-template',
+  Auth.authenticate('agency_owner', 'hr'),
+  require('../middleware/lmsCertificateUpload').uploadCertificateTemplate,
+  Controller.LmsController.uploadCertificateTemplate,
+);
+router.post(
+  '/agency/lms/courses/:id/certificate-asset',
+  Auth.authenticate('agency_owner', 'hr'),
+  require('../middleware/lmsCertificateUpload').uploadCertificateAsset,
+  Controller.LmsController.uploadCertificateAsset,
+);
+router.get('/agency/lms/branding', Auth.authenticate('agency_owner', 'hr'), Controller.LmsController.getLmsBranding);
+router.put('/agency/lms/branding', Auth.authenticate('agency_owner', 'hr'), Controller.LmsController.updateLmsBranding);
+router.post(
+  '/agency/lms/branding/asset',
+  Auth.authenticate('agency_owner', 'hr'),
+  require('../middleware/lmsCertificateUpload').uploadCertificateAsset,
+  Controller.LmsController.uploadLmsBrandingAsset,
+);
+
 router.get('/agency/invoices', Auth.authenticate('agency_owner', 'hr'), Controller.ClientInvoiceController.getAll);
 router.get('/agency/invoices/:id', Auth.authenticate('agency_owner', 'hr'), Controller.ClientInvoiceController.getById);
 router.post('/agency/invoices/generate', Auth.authenticate('agency_owner', 'hr'), Controller.ClientInvoiceController.generate);
@@ -501,6 +536,18 @@ router.post('/caregiver/visits/:id/check-out', Auth.authenticate('caregiver'), C
 router.get('/caregiver/leaves', Auth.authenticate('caregiver'), Controller.LeaveController.myLeaves);
 router.post('/caregiver/leaves', Auth.authenticate('caregiver'), Controller.LeaveController.apply);
 router.post('/caregiver/leaves/:id/cancel', Auth.authenticate('caregiver'), Controller.LeaveController.cancelMine);
+
+router.get('/caregiver/lms/courses', Auth.authenticate('caregiver'), Controller.LmsController.listMyCourses);
+router.get('/caregiver/lms/catalog', Auth.authenticate('caregiver'), Controller.LmsController.listCatalog);
+router.get('/caregiver/lms/courses/:id/overview', Auth.authenticate('caregiver'), Controller.LmsController.getCourseOverview);
+router.post('/caregiver/lms/courses/:id/enroll', Auth.authenticate('caregiver'), Controller.LmsController.selfEnroll);
+router.get('/caregiver/lms/courses/:id', Auth.authenticate('caregiver'), Controller.LmsController.getMyCourse);
+router.post('/caregiver/lms/courses/:id/lessons/:lessonId/complete', Auth.authenticate('caregiver'), Controller.LmsController.completeLesson);
+router.post('/caregiver/lms/courses/:id/assessment', Auth.authenticate('caregiver'), Controller.LmsController.submitAssessment);
+router.post('/caregiver/lms/courses/:id/certificate/apply', Auth.authenticate('caregiver'), Controller.LmsController.applyForCertificate);
+router.post('/caregiver/lms/courses/:id/payment/intent', Auth.authenticate('caregiver'), Controller.LmsController.createCoursePaymentIntent);
+router.post('/caregiver/lms/courses/:id/payment/confirm', Auth.authenticate('caregiver'), Controller.LmsController.confirmCoursePayment);
+router.post('/caregiver/lms/courses/:id/rate', Auth.authenticate('caregiver'), Controller.LmsController.rateCourse);
 
 // Client portal — /api/client/*
 router.get('/client/dashboard', Auth.authenticate('client'), Controller.ClientPortalController.getDashboard);

@@ -1,0 +1,48 @@
+const mongoose = require('mongoose');
+
+const LmsEnrollmentSchema = new mongoose.Schema(
+  {
+    agencyId: { type: mongoose.Schema.Types.ObjectId, ref: 'Agency', required: true, index: true },
+    courseId: { type: mongoose.Schema.Types.ObjectId, ref: 'LmsCourse', required: true, index: true },
+    accountId: { type: mongoose.Schema.Types.ObjectId, ref: 'AgencyAccount', required: true, index: true },
+    status: {
+      type: String,
+      enum: ['NotStarted', 'InProgress', 'Completed'],
+      default: 'NotStarted',
+    },
+    progressPercent: { type: Number, default: 0, min: 0, max: 100 },
+    completedLessonIds: { type: [mongoose.Schema.Types.ObjectId], default: [] },
+    currentLessonId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    quizScore: { type: Number, default: null },
+    quizPassed: { type: Boolean, default: false },
+    /** Set once — caregivers get a single assessment attempt. */
+    assessmentSubmittedAt: { type: Date, default: null },
+    assessmentAnswers: { type: [Number], default: [] },
+    startedAt: { type: Date, default: null },
+    completedAt: { type: Date, default: null },
+    enrolledBy: { type: mongoose.Schema.Types.ObjectId, ref: 'AgencyAccount', default: null },
+    /** Free | Paid | Comp (agency waived fee for this caregiver) */
+    accessType: {
+      type: String,
+      enum: ['Free', 'Paid', 'Comp'],
+      default: 'Free',
+    },
+    paymentStatus: {
+      type: String,
+      enum: ['NotRequired', 'Pending', 'Paid', 'Waived'],
+      default: 'NotRequired',
+    },
+    paymentIntentId: { type: String, default: '' },
+    amountPaid: { type: Number, default: 0 },
+    currency: { type: String, default: 'usd' },
+    paidAt: { type: Date, default: null },
+    ratingStars: { type: Number, default: null, min: 1, max: 5 },
+    ratingComment: { type: String, default: '' },
+    ratedAt: { type: Date, default: null },
+  },
+  { timestamps: true },
+);
+
+LmsEnrollmentSchema.index({ agencyId: 1, courseId: 1, accountId: 1 }, { unique: true });
+
+module.exports = mongoose.model('LmsEnrollment', LmsEnrollmentSchema);

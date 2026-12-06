@@ -12,6 +12,7 @@ module.exports.CandidateApplicationService = require('./agency/candidateApplicat
 module.exports.CandidateFormService = require('./agency/candidateForm.service');
 module.exports.InterviewFeedbackService = require('./agency/interviewFeedback.service');
 module.exports.AiJobContentService = require('./agency/aiJobContent.service');
+module.exports.LmsService = require('./agency/lms.service');
 module.exports.AgencyCaregiverService = require('./agency/agencyCaregiver.service');
 module.exports.ClientService = require('./agency/client.service');
 module.exports.LeadService = require('./agency/lead.service');
