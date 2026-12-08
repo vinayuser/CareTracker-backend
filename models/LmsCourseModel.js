@@ -16,6 +16,7 @@ const LessonSchema = new mongoose.Schema(
     durationMinutes: { type: Number, default: 10 },
     contentHtml: { type: String, default: '' },
     videoUrl: { type: String, default: '' },
+    coverImageUrl: { type: String, default: '' },
     keyTopics: { type: [String], default: [] },
     learningObjectives: { type: [String], default: [] },
     resources: { type: [ResourceSchema], default: [] },
@@ -29,6 +30,18 @@ const QuizQuestionSchema = new mongoose.Schema(
     prompt: { type: String, required: true },
     options: { type: [String], default: [] },
     correctIndex: { type: Number, default: 0 },
+  },
+  { _id: true },
+);
+
+/** Checkpoint quiz placed after a specific lesson (by lesson.order). */
+const CourseAssessmentSchema = new mongoose.Schema(
+  {
+    title: { type: String, default: 'Assessment' },
+    /** Gate after this lesson order — next lessons stay locked until passed. */
+    afterLessonOrder: { type: Number, default: 0 },
+    passScore: { type: Number, default: null },
+    questions: { type: [QuizQuestionSchema], default: [] },
   },
   { _id: true },
 );
@@ -68,6 +81,9 @@ const LmsCourseSchema = new mongoose.Schema(
       index: true,
     },
     lessons: { type: [LessonSchema], default: [] },
+    /** Multiple checkpoint assessments (preferred). */
+    assessments: { type: [CourseAssessmentSchema], default: [] },
+    /** Legacy single final assessment — kept in sync with last checkpoint when possible. */
     assessment: {
       questions: { type: [QuizQuestionSchema], default: [] },
     },
@@ -98,6 +114,9 @@ const LmsCourseSchema = new mongoose.Schema(
       signatureImagePath: { type: String, default: '' },
       signatureImageName: { type: String, default: '' },
       signatureDataUrl: { type: String, default: '' },
+      /** Typed signature text + cursive style id used to bake signatureDataUrl */
+      signatureText: { type: String, default: '' },
+      signatureStyleId: { type: String, default: 'great-vibes' },
       signerName: { type: String, default: '' },
       signerLabel: { type: String, default: 'Authorized Signature' },
       templatePdfPath: { type: String, default: '' },

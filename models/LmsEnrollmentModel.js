@@ -15,9 +15,26 @@ const LmsEnrollmentSchema = new mongoose.Schema(
     currentLessonId: { type: mongoose.Schema.Types.ObjectId, default: null },
     quizScore: { type: Number, default: null },
     quizPassed: { type: Boolean, default: false },
-    /** Set once — caregivers get a single assessment attempt. */
+    /** Legacy single-assessment fields — mirrored from the latest / final attempt. */
     assessmentSubmittedAt: { type: Date, default: null },
     assessmentAnswers: { type: [Number], default: [] },
+    /**
+     * Full assessment submission history (every attempt kept for tracking).
+     * Pass gating uses any passed attempt for that assessmentId.
+     */
+    assessmentAttempts: {
+      type: [{
+        assessmentId: { type: mongoose.Schema.Types.ObjectId, required: true },
+        assessmentTitle: { type: String, default: '' },
+        attemptNumber: { type: Number, default: 1 },
+        score: { type: Number, default: null },
+        passScore: { type: Number, default: null },
+        passed: { type: Boolean, default: false },
+        answers: { type: [Number], default: [] },
+        submittedAt: { type: Date, default: null },
+      }],
+      default: [],
+    },
     startedAt: { type: Date, default: null },
     completedAt: { type: Date, default: null },
     enrolledBy: { type: mongoose.Schema.Types.ObjectId, ref: 'AgencyAccount', default: null },

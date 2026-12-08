@@ -86,6 +86,37 @@ module.exports.signCertificate = async (req, res, next) => {
   }
 };
 
+module.exports.generateAssessmentQuestions = async (req, res, next) => {
+  try {
+    const data = await LmsService.generateAssessmentQuestions(req, req.params.id, req.body || {});
+    return res.success('Assessment questions generated', data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+module.exports.uploadLessonCover = async (req, res, next) => {
+  try {
+    const data = await LmsService.uploadLessonCover(req, req.params.id);
+    return res.success('Lesson cover uploaded', data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+module.exports.uploadLessonDocument = async (req, res, next) => {
+  try {
+    const data = await LmsService.uploadLessonDocument(req, req.params.id);
+    return res.success('Lesson document uploaded', data);
+  } catch (error) {
+    if (error?.code === 'LIMIT_FILE_SIZE') {
+      error.statusCode = 400;
+      error.message = 'Document must be 2 MB or smaller';
+    }
+    next(error);
+  }
+};
+
 module.exports.uploadCertificateTemplate = async (req, res, next) => {
   try {
     const data = await LmsService.uploadCertificateTemplate(req, req.params.id);
@@ -199,7 +230,7 @@ module.exports.completeLesson = async (req, res, next) => {
 
 module.exports.submitAssessment = async (req, res, next) => {
   try {
-    const data = await LmsService.submitAssessment(req, req.params.id, req.body?.answers || []);
+    const data = await LmsService.submitAssessment(req, req.params.id, req.body || {});
     return res.success('Assessment submitted', data);
   } catch (error) {
     next(error);

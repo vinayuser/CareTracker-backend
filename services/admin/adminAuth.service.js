@@ -471,7 +471,10 @@ const resolveAuthedAccountDoc = async (req) => {
   }
   const accountPayload = req.agency_owner || req.hr || req.caregiver || req.client;
   if (!accountPayload) throw new Error(constants.MESSAGE.AUTH.UNAUTHORIZED);
-  const account = await Model.AgencyAccountModel.findById(accountPayload._id || accountPayload.id);
+  // Populate agency so keep-alive / session user payloads keep flags like lmsEnabled.
+  const account = await Model.AgencyAccountModel
+    .findById(accountPayload._id || accountPayload.id)
+    .populate('agencyId');
   if (!account || account.status === 'Inactive') {
     throw new Error(constants.MESSAGE.AUTH.UNAUTHORIZED);
   }

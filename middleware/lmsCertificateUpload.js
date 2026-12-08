@@ -26,8 +26,10 @@ const upload = multer({
   limits: { fileSize: 10 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
-    const assetType = String(req.query?.assetType || req.body?.assetType || 'pdf').toLowerCase();
-    if (assetType === 'pdf') {
+    const assetType = String(req.query?.assetType || req.body?.assetType || '').toLowerCase();
+    const wantsPdf = assetType === 'pdf'
+      || String(req.originalUrl || '').includes('certificate-template');
+    if (wantsPdf) {
       const ok = ext === '.pdf' || file.mimetype === 'application/pdf';
       if (!ok) return cb(new Error('Certificate template must be a PDF'));
       return cb(null, true);
@@ -42,4 +44,5 @@ const upload = multer({
 module.exports = {
   uploadCertificateTemplate: upload.single('file'),
   uploadCertificateAsset: upload.single('file'),
+  uploadLessonCover: upload.single('file'),
 };

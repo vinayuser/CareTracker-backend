@@ -455,6 +455,23 @@ router.get('/agency/lms/courses/:id/enrollments', Auth.authenticate('agency_owne
 router.post('/agency/lms/courses/:id/enrollments', Auth.authenticate('agency_owner', 'hr'), Controller.LmsController.enrollCaregivers);
 router.post('/agency/lms/courses/:id/certificates/sign', Auth.authenticate('agency_owner', 'hr'), Controller.LmsController.signCertificate);
 router.post(
+  '/agency/lms/courses/:id/generate-assessment',
+  Auth.authenticate('agency_owner', 'hr'),
+  Controller.LmsController.generateAssessmentQuestions,
+);
+router.post(
+  '/agency/lms/courses/:id/lesson-cover',
+  Auth.authenticate('agency_owner', 'hr'),
+  require('../middleware/lmsCertificateUpload').uploadLessonCover,
+  Controller.LmsController.uploadLessonCover,
+);
+router.post(
+  '/agency/lms/courses/:id/lesson-document',
+  Auth.authenticate('agency_owner', 'hr'),
+  require('../middleware/lmsLessonDocumentUpload').uploadLessonDocument,
+  Controller.LmsController.uploadLessonDocument,
+);
+router.post(
   '/agency/lms/courses/:id/certificate-template',
   Auth.authenticate('agency_owner', 'hr'),
   require('../middleware/lmsCertificateUpload').uploadCertificateTemplate,

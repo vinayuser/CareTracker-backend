@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const Model = require('../../models/index');
 const functions = require('../../common/functions');
+const NotificationService = require('../common/notification.service');
 const {
   getStripe,
   isConfigured: isStripeConfigured,
@@ -127,11 +128,39 @@ const formatCourse = (doc, agency = null) => {
     average: Math.round((Number(rating.average) || 0) * 10) / 10,
     count: Number(rating.count) || 0,
   };
+  const resolveUploadField = (value) => {
+    const raw = String(value || '').trim();
+    if (!raw) return '';
+    if (/^https?:\/\//i.test(raw) || raw.startsWith('/api/')) return raw;
+    return functions.buildUploadUrl(raw);
+  };
+
   const lessons = Array.isArray(client.lessons) ? client.lessons : [];
   client.lessons = lessons.map((lesson, index) => ({
     ...lesson,
+    coverImageUrl: resolveUploadField(lesson.coverImageUrl),
+    resources: Array.isArray(lesson.resources)
+      ? lesson.resources.map((resource) => ({
+        ...resource,
+        url: resolveUploadField(resource.url),
+      }))
+      : [],
     isFreePreview: !isPaid || index < freePreviewLessons,
   }));
+  const assessments = getCourseAssessments(doc);
+  client.assessments = assessments.map((row) => {
+    const formatted = functions.toClientDoc(row) || { ...row };
+    formatted.id = String(row._id || row.id || formatted.id || '');
+    formatted.questionCount = (row.questions || []).length;
+    return formatted;
+  });
+  // Keep legacy assessment as the last checkpoint for older clients.
+  const last = assessments[assessments.length - 1];
+  client.assessment = {
+    questions: last?.questions || client.assessment?.questions || [],
+  };
+  client.assessmentRequired = client.assessmentRequired !== false
+    && (assessments.length > 0 || (client.assessment?.questions || []).length > 0);
   return client;
 };
 
@@ -145,6 +174,273 @@ const sortedLessons = (course) => {
   const lessons = [...(course?.lessons || [])];
   lessons.sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
   return lessons;
+};
+
+const normalizeQuestion = (q = {}) => ({
+  ...(q._id || q.id ? { _id: q._id || q.id } : {}),
+  prompt: String(q.prompt || '').slice(0, 400),
+  options: Array.isArray(q.options) ? q.options.map((o) => String(o).slice(0, 200)).slice(0, 8) : [],
+  correctIndex: Math.max(0, Number(q.correctIndex) || 0),
+});
+
+const normalizeAssessments = (assessments = [], lessons = []) => {
+  const lessonOrders = (Array.isArray(lessons) ? lessons : []).map((l, i) => (
+    Number.isFinite(Number(l.order)) ? Number(l.order) : i
+  ));
+  const fallbackOrder = lessonOrders.length ? Math.max(...lessonOrders) : 0;
+  return (Array.isArray(assessments) ? assessments : [])
+    .map((row, index) => {
+      const rawId = row._id || row.id;
+      const questions = Array.isArray(row.questions)
+        ? row.questions.map(normalizeQuestion).filter((q) => q.prompt)
+        : [];
+      const next = {
+        title: String(row.title || `Assessment ${index + 1}`).slice(0, 160),
+        afterLessonOrder: Number.isFinite(Number(row.afterLessonOrder))
+          ? Number(row.afterLessonOrder)
+          : fallbackOrder,
+        passScore: row.passScore === null || row.passScore === undefined || row.passScore === ''
+          ? null
+          : Math.max(50, Math.min(100, Number(row.passScore) || 80)),
+        questions,
+      };
+      if (rawId && String(rawId).match(/^[a-f\d]{24}$/i)) next._id = rawId;
+      return next;
+    })
+    .filter((row) => row.questions.length > 0)
+    .sort((a, b) => Number(a.afterLessonOrder) - Number(b.afterLessonOrder));
+};
+
+/** Prefer assessments[]; fall back to legacy course.assessment as a final quiz. */
+const getCourseAssessments = (course) => {
+  if (Array.isArray(course?.assessments) && course.assessments.length) {
+    return [...course.assessments].sort(
+      (a, b) => Number(a.afterLessonOrder) - Number(b.afterLessonOrder),
+    );
+  }
+  const legacyQuestions = course?.assessment?.questions || [];
+  if (!legacyQuestions.length) return [];
+  const lessons = sortedLessons(course);
+  const lastOrder = lessons.length
+    ? Number(lessons[lessons.length - 1].order) || lessons.length - 1
+    : 0;
+  return [{
+    _id: null,
+    id: 'legacy-final',
+    title: 'Final assessment',
+    afterLessonOrder: lastOrder,
+    passScore: null,
+    questions: legacyQuestions,
+  }];
+};
+
+const assessmentKey = (assessment) => String(assessment?._id || assessment?.id || '');
+
+const isAssessmentPassed = (enrollment, assessment) => {
+  const key = assessmentKey(assessment);
+  if (!key || key === 'legacy-final' || key === 'null') {
+    return Boolean(enrollment?.quizPassed && enrollment?.assessmentSubmittedAt);
+  }
+  return (enrollment?.assessmentAttempts || []).some(
+    (attempt) => String(attempt.assessmentId) === key && attempt.passed,
+  );
+};
+
+const allAssessmentsPassed = (course, enrollment) => {
+  const list = getCourseAssessments(course);
+  if (!list.length) return true;
+  return list.every((assessment) => isAssessmentPassed(enrollment, assessment));
+};
+
+const lessonOrderOf = (lesson, index = 0) => (
+  Number.isFinite(Number(lesson?.order)) ? Number(lesson.order) : index
+);
+
+/** Lessons after a failed/missing checkpoint stay locked. */
+const isLessonLockedByAssessment = (course, enrollment, lessonIndex) => {
+  const lessons = sortedLessons(course);
+  const assessments = getCourseAssessments(course);
+  if (!assessments.length) return false;
+  for (const assessment of assessments) {
+    const gateOrder = Number(assessment.afterLessonOrder);
+    const gateIndex = lessons.findIndex((lesson, idx) => lessonOrderOf(lesson, idx) === gateOrder);
+    const resolvedGate = gateIndex >= 0 ? gateIndex : gateOrder;
+    if (lessonIndex > resolvedGate && !isAssessmentPassed(enrollment, assessment)) {
+      return true;
+    }
+  }
+  return false;
+};
+
+/** Next assessment that is due (prior lesson completed, not yet passed). */
+const getPendingAssessment = (course, enrollment) => {
+  const lessons = sortedLessons(course);
+  const completed = new Set((enrollment?.completedLessonIds || []).map((id) => String(id)));
+  const assessments = getCourseAssessments(course);
+  for (const assessment of assessments) {
+    if (isAssessmentPassed(enrollment, assessment)) continue;
+    const gateOrder = Number(assessment.afterLessonOrder);
+    const gateIndex = lessons.findIndex((lesson, idx) => lessonOrderOf(lesson, idx) === gateOrder);
+    const resolvedGate = gateIndex >= 0 ? gateIndex : gateOrder;
+    const gateLesson = lessons[resolvedGate];
+    if (!gateLesson) continue;
+    if (!completed.has(String(gateLesson._id || gateLesson.id))) continue;
+    return assessment;
+  }
+  return null;
+};
+
+const passScoreForAssessment = (course, assessment) => (
+  Number(assessment?.passScore) > 0
+    ? Number(assessment.passScore)
+    : (Number(course?.passScore) || 80)
+);
+
+const emitLmsEnrollmentNotifications = ({
+  agencyId,
+  course,
+  caregiverIds = [],
+  enrolledByName = '',
+}) => {
+  const title = course?.title || 'Training course';
+  const courseId = String(course?._id || course?.id || '');
+  NotificationService.emit(async () => {
+    for (const caregiverId of caregiverIds) {
+      // eslint-disable-next-line no-await-in-loop
+      await NotificationService.notifyAccount(caregiverId, {
+        type: NotificationService.TYPES.LMS_COURSE_ENROLLED,
+        category: 'system',
+        tone: 'success',
+        title: 'Enrolled in training',
+        body: enrolledByName
+          ? `You were enrolled in "${title}" by ${enrolledByName}.`
+          : `You enrolled in "${title}".`,
+        actionUrl: `/caregiver/training/${courseId}`,
+        actionLabel: 'Open course',
+        entityType: 'lms_course',
+        entityId: courseId,
+        metadata: { courseId, courseTitle: title },
+      });
+    }
+    if (caregiverIds.length) {
+      await NotificationService.notifyAgency(agencyId, {
+        type: NotificationService.TYPES.LMS_COURSE_ENROLLED,
+        category: 'system',
+        tone: 'info',
+        title: 'Training enrollment',
+        body: caregiverIds.length === 1
+          ? `A caregiver was enrolled in "${title}".`
+          : `${caregiverIds.length} caregivers were enrolled in "${title}".`,
+        actionUrl: `/agency/lms/courses/${courseId}/enrollments`,
+        actionLabel: 'View enrollments',
+        entityType: 'lms_course',
+        entityId: courseId,
+        metadata: { courseId, courseTitle: title, count: caregiverIds.length },
+      }, { moduleKey: 'AGENCY_LMS_COURSES' });
+    }
+  });
+};
+
+const emitLmsLessonCompletedNotification = ({
+  agencyId,
+  course,
+  lesson,
+  caregiverId,
+  caregiverName = '',
+}) => {
+  const courseTitle = course?.title || 'Training course';
+  const lessonTitle = lesson?.title || 'Lesson';
+  const courseId = String(course?._id || course?.id || '');
+  NotificationService.emit(async () => {
+    await NotificationService.notifyAccount(caregiverId, {
+      type: NotificationService.TYPES.LMS_LESSON_COMPLETED,
+      category: 'system',
+      tone: 'success',
+      title: 'Lesson completed',
+      body: `You completed "${lessonTitle}" in ${courseTitle}.`,
+      actionUrl: `/caregiver/training/${courseId}`,
+      actionLabel: 'Continue',
+      entityType: 'lms_course',
+      entityId: courseId,
+      metadata: {
+        courseId,
+        lessonId: String(lesson?._id || lesson?.id || ''),
+        lessonTitle,
+      },
+    });
+    await NotificationService.notifyAgency(agencyId, {
+      type: NotificationService.TYPES.LMS_LESSON_COMPLETED,
+      category: 'system',
+      tone: 'info',
+      title: 'Lesson completed',
+      body: `${caregiverName || 'A caregiver'} completed "${lessonTitle}" in ${courseTitle}.`,
+      actionUrl: `/agency/lms/courses/${courseId}/enrollments`,
+      actionLabel: 'View progress',
+      entityType: 'lms_course',
+      entityId: courseId,
+      metadata: {
+        courseId,
+        caregiverId: String(caregiverId),
+        lessonTitle,
+      },
+    }, { moduleKey: 'AGENCY_LMS_COURSES' });
+  });
+};
+
+const emitLmsAssessmentSubmittedNotification = ({
+  agencyId,
+  course,
+  assessment,
+  caregiverId,
+  caregiverName = '',
+  score,
+  passed,
+  attemptNumber,
+}) => {
+  const courseTitle = course?.title || 'Training course';
+  const assessmentTitle = assessment?.title || 'Assessment';
+  const courseId = String(course?._id || course?.id || '');
+  NotificationService.emit(async () => {
+    await NotificationService.notifyAccount(caregiverId, {
+      type: NotificationService.TYPES.LMS_ASSESSMENT_SUBMITTED,
+      category: 'system',
+      tone: passed ? 'success' : 'warning',
+      title: passed ? 'Assessment passed' : 'Assessment submitted',
+      body: passed
+        ? `You passed "${assessmentTitle}" (${score}%) in ${courseTitle}.`
+        : `You scored ${score}% on "${assessmentTitle}" in ${courseTitle}. Retake required to continue.`,
+      actionUrl: `/caregiver/training/${courseId}`,
+      actionLabel: 'Open course',
+      entityType: 'lms_course',
+      entityId: courseId,
+      metadata: {
+        courseId,
+        assessmentId: String(assessment?._id || assessment?.id || ''),
+        score,
+        passed,
+        attemptNumber,
+      },
+    });
+    await NotificationService.notifyAgency(agencyId, {
+      type: NotificationService.TYPES.LMS_ASSESSMENT_SUBMITTED,
+      category: 'system',
+      tone: passed ? 'success' : 'warning',
+      title: 'Assessment submitted',
+      body: `${caregiverName || 'A caregiver'} submitted "${assessmentTitle}" in ${courseTitle}: ${score}% (${passed ? 'passed' : 'not passed'}) · attempt ${attemptNumber}.`,
+      actionUrl: `/agency/lms/courses/${courseId}/enrollments`,
+      actionLabel: 'Review',
+      entityType: 'lms_course',
+      entityId: courseId,
+      metadata: {
+        courseId,
+        caregiverId: String(caregiverId),
+        assessmentTitle,
+        score,
+        passed,
+        attemptNumber,
+      },
+    }, { moduleKey: 'AGENCY_LMS_COURSES' });
+  });
 };
 
 const lessonIndexInCourse = (course, lessonId) => {
@@ -179,17 +475,41 @@ const formatEnrollment = (doc, course, agency = null, { forCaregiver = false } =
   client.needsPayment = enrollmentNeedsPayment(doc);
   client.canAccessContent = !enrollmentNeedsPayment(doc);
   client.hasFullAccess = !enrollmentNeedsPayment(doc);
-  client.assessmentSubmitted = Boolean(doc.assessmentSubmittedAt);
+  client.assessmentSubmitted = Boolean(doc.assessmentSubmittedAt)
+    || (Array.isArray(doc.assessmentAttempts) && doc.assessmentAttempts.length > 0);
+  client.assessmentAttempts = Array.isArray(doc.assessmentAttempts)
+    ? doc.assessmentAttempts.map((attempt) => ({
+      assessmentId: String(attempt.assessmentId || ''),
+      assessmentTitle: attempt.assessmentTitle || '',
+      attemptNumber: Number(attempt.attemptNumber) || 1,
+      score: attempt.score,
+      passScore: attempt.passScore,
+      passed: Boolean(attempt.passed),
+      answers: attempt.answers || [],
+      submittedAt: attempt.submittedAt || null,
+    }))
+    : [];
+  client.assessmentHistory = client.assessmentAttempts;
   if (course) {
     const formattedCourse = formatCourse(course, agency);
     client.course = formattedCourse;
     client.freePreviewLessons = formattedCourse.pricing?.freePreviewLessons || 0;
+    client.pendingAssessmentId = (() => {
+      const pending = getPendingAssessment(course, doc);
+      return pending ? assessmentKey(pending) : '';
+    })();
+    client.allAssessmentsPassed = allAssessmentsPassed(course, doc);
   }
-  // Caregivers never see assessment scoring — agency reviews privately.
+  // Caregivers only see assessment results after they have submitted (Completed tab).
   if (forCaregiver) {
-    delete client.quizScore;
-    delete client.quizPassed;
-    delete client.assessmentAnswers;
+    const hasAnyAttempt = client.assessmentAttempts.some((a) => a.submittedAt)
+      || Boolean(doc.assessmentSubmittedAt);
+    if (!hasAnyAttempt) {
+      delete client.quizScore;
+      delete client.quizPassed;
+      delete client.assessmentAnswers;
+      client.assessmentAttempts = [];
+    }
   }
   return client;
 };
@@ -202,8 +522,8 @@ const resolveCertificateStatus = (course, enrollment, certificate) => {
     if (certificate.signedAt) return 'Signed';
     if (certificate.status === 'Issued') return 'Issued';
   }
-  const assessmentNeeded = course?.assessmentRequired !== false
-    && (course?.assessment?.questions || []).length > 0;
+  const assessments = getCourseAssessments(course);
+  const assessmentNeeded = course?.assessmentRequired !== false && assessments.length > 0;
   const lessonsDone = enrollment?.status === 'Completed'
     || (
       Array.isArray(course?.lessons)
@@ -211,7 +531,7 @@ const resolveCertificateStatus = (course, enrollment, certificate) => {
       && course.lessons.length > 0
       && enrollment.completedLessonIds.length >= course.lessons.length
     );
-  const assessmentOk = !assessmentNeeded || Boolean(enrollment?.assessmentSubmittedAt);
+  const assessmentOk = !assessmentNeeded || allAssessmentsPassed(course, enrollment);
   if (lessonsDone && assessmentOk) return 'Eligible';
   return 'InProgress';
 };
@@ -330,6 +650,7 @@ const fallbackCourseDraft = (payload) => {
     durationMinutes: perLesson,
     contentHtml: `<p>Review the key practices for <strong>${topics[i] || `Lesson ${i + 1}`}</strong> and apply them during daily care.</p>`,
     videoUrl: '',
+    coverImageUrl: '',
     keyTopics: [
       `${topics[i] || 'Topic'} fundamentals`,
       'Hands-on checklist',
@@ -412,7 +733,7 @@ Fields required:
   "title": string,
   "description": string,
   "learningObjectives": string[5],
-  "lessons": [{ "title": string, "description": string, "durationMinutes": number, "keyTopics": string[3], "contentHtml": string }],
+  "lessons": [{ "title": string, "description": string, "durationMinutes": number, "keyTopics": string[3], "learningObjectives": string[2], "contentHtml": string }],
   "assessment": { "questions": [{ "prompt": string, "options": string[4], "correctIndex": number }] }
 }
 Constraints:
@@ -455,10 +776,15 @@ Keep content practical, professional, and suitable for home care agencies.`,
         durationMinutes: Number(lesson.durationMinutes) || base.lessons[i]?.durationMinutes || 10,
         contentHtml: String(lesson.contentHtml || `<p>${lesson.description || ''}</p>`).slice(0, 8000),
         videoUrl: '',
+        coverImageUrl: '',
         keyTopics: Array.isArray(lesson.keyTopics)
           ? lesson.keyTopics.map((t) => String(t).slice(0, 120)).slice(0, 6)
           : [],
-        learningObjectives: [],
+        learningObjectives: Array.isArray(lesson.learningObjectives) && lesson.learningObjectives.length
+          ? lesson.learningObjectives.map((o) => String(o).slice(0, 240)).filter(Boolean).slice(0, 6)
+          : (base.lessons[i]?.learningObjectives || [
+            `Demonstrate understanding of ${lesson.title || `lesson ${i + 1}`}`,
+          ]),
         resources: [],
         order: i,
       })),
@@ -539,14 +865,79 @@ const updateCourse = async (req, courseId, payload = {}) => {
     throw err;
   }
 
+  const normalizeLessons = (lessons = []) => (Array.isArray(lessons) ? lessons : []).map((lesson, index) => {
+    const rawId = lesson._id || lesson.id;
+    const next = {
+      title: String(lesson.title || `Lesson ${index + 1}`).slice(0, 160),
+      description: String(lesson.description || '').slice(0, 8000),
+      durationMinutes: Math.max(1, Number(lesson.durationMinutes) || 10),
+      contentHtml: String(lesson.contentHtml || ''),
+      videoUrl: String(lesson.videoUrl || ''),
+      coverImageUrl: String(lesson.coverImageUrl || ''),
+      keyTopics: Array.isArray(lesson.keyTopics)
+        ? lesson.keyTopics.map((t) => String(t).slice(0, 120)).filter(Boolean).slice(0, 12)
+        : [],
+      learningObjectives: Array.isArray(lesson.learningObjectives)
+        ? lesson.learningObjectives.map((o) => String(o).trim()).filter(Boolean).slice(0, 12)
+        : [],
+      resources: Array.isArray(lesson.resources)
+        ? lesson.resources.map((r) => ({
+          name: String(r?.name || 'Resource').slice(0, 160),
+          url: String(r?.url || '').slice(0, 1000),
+          type: ['pdf', 'link', 'doc', 'other'].includes(r?.type) ? r.type : 'link',
+        })).filter((r) => r.url)
+        : [],
+      order: index,
+    };
+    if (rawId && String(rawId).match(/^[a-f\d]{24}$/i)) next._id = rawId;
+    return next;
+  });
+
   const fields = [
     'title', 'description', 'category', 'level', 'targetAudience',
     'durationMinutes', 'learningFormat', 'assessmentRequired', 'passScore',
-    'additionalInstructions', 'learningObjectives', 'coverImageUrl', 'lessons', 'assessment',
+    'additionalInstructions', 'learningObjectives', 'coverImageUrl',
   ];
   fields.forEach((key) => {
     if (payload[key] !== undefined) course[key] = payload[key];
   });
+
+  if (payload.lessons !== undefined) {
+    const normalizedLessons = normalizeLessons(payload.lessons);
+    // Full video check only on publish — drafts can be saved lesson-by-lesson.
+    if (payload.status === 'Published' || course.status === 'Published') {
+      assertLessonsHaveVideo(normalizedLessons);
+    }
+    course.lessons = normalizedLessons;
+    course.markModified('lessons');
+    const lessonTotal = course.lessons.reduce(
+      (sum, lesson) => sum + (Number(lesson.durationMinutes) || 0),
+      0,
+    );
+    if (lessonTotal > 0) course.durationMinutes = lessonTotal;
+  }
+
+  if (payload.assessments !== undefined || payload.assessment !== undefined) {
+    let nextAssessments = payload.assessments;
+    if (nextAssessments === undefined && payload.assessment) {
+      const lessons = course.lessons || [];
+      const lastOrder = lessons.length
+        ? Number(lessons[lessons.length - 1].order) || lessons.length - 1
+        : 0;
+      nextAssessments = [{
+        title: 'Final assessment',
+        afterLessonOrder: lastOrder,
+        questions: payload.assessment.questions || [],
+      }];
+    }
+    const normalized = normalizeAssessments(nextAssessments, course.lessons || []);
+    course.assessments = normalized;
+    course.markModified('assessments');
+    const last = normalized[normalized.length - 1];
+    course.assessment = { questions: last?.questions || [] };
+    course.markModified('assessment');
+    if (normalized.length > 0) course.assessmentRequired = true;
+  }
 
   if (payload.certificateTemplate && typeof payload.certificateTemplate === 'object') {
     const next = payload.certificateTemplate;
@@ -609,6 +1000,7 @@ const updateCourse = async (req, courseId, payload = {}) => {
   }
 
   if (payload.status === 'Published') {
+    assertLessonsHaveVideo(course.lessons || []);
     course.status = 'Published';
     course.publishedAt = course.publishedAt || new Date();
   } else if (payload.status === 'Draft' || payload.status === 'Archived') {
@@ -617,6 +1009,120 @@ const updateCourse = async (req, courseId, payload = {}) => {
 
   await course.save();
   return formatCourse(course, agency);
+};
+
+const resourceTypeFromName = (filename = '') => {
+  const ext = String(filename).toLowerCase().split('.').pop();
+  if (ext === 'pdf') return 'pdf';
+  if (['doc', 'docx'].includes(ext)) return 'doc';
+  return 'other';
+};
+
+const assertLessonsHaveVideo = (lessons = []) => {
+  const missing = (Array.isArray(lessons) ? lessons : [])
+    .map((lesson, index) => ({ lesson, index }))
+    .filter(({ lesson }) => !String(lesson?.videoUrl || '').trim());
+  if (!missing.length) return;
+  const labels = missing
+    .slice(0, 3)
+    .map(({ lesson, index }) => lesson.title || `Lesson ${index + 1}`)
+    .join(', ');
+  const err = new Error(
+    missing.length === 1
+      ? `Add a video URL for "${labels}" before saving`
+      : `Add a video URL for every lesson before saving (missing: ${labels}${missing.length > 3 ? '…' : ''})`,
+  );
+  err.statusCode = 400;
+  throw err;
+};
+
+const uploadLessonDocument = async (req, courseId) => {
+  const agencyId = getAgencyId(req);
+  const agency = await requireLmsEnabled(agencyId);
+  const course = await Model.LmsCourseModel.findOne({ _id: courseId, agencyId });
+  if (!course) {
+    const err = new Error('Course not found');
+    err.statusCode = 404;
+    throw err;
+  }
+  if (!req.file) {
+    const err = new Error('Document file is required');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (req.file.size > 2 * 1024 * 1024) {
+    const err = new Error('Document must be 2 MB or smaller');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const relativePath = `lms-lesson-docs/${String(agencyId)}/${req.file.filename}`;
+  const resource = {
+    name: String(req.file.originalname || req.file.filename).slice(0, 160),
+    url: relativePath,
+    type: resourceTypeFromName(req.file.originalname || req.file.filename),
+  };
+
+  const lessonId = String(req.query?.lessonId || req.body?.lessonId || '').trim();
+  if (lessonId) {
+    const lesson = (course.lessons || []).find(
+      (row) => String(row._id) === lessonId || String(row.id) === lessonId,
+    );
+    if (!lesson) {
+      const err = new Error('Lesson not found — save the lesson first, then upload documents');
+      err.statusCode = 404;
+      throw err;
+    }
+    lesson.resources = [...(lesson.resources || []), resource];
+    course.markModified('lessons');
+    await course.save();
+    return formatCourse(course, agency);
+  }
+
+  return {
+    resource: {
+      ...resource,
+      url: functions.buildUploadUrl(relativePath),
+    },
+  };
+};
+
+const uploadLessonCover = async (req, courseId) => {
+  const agencyId = getAgencyId(req);
+  const agency = await requireLmsEnabled(agencyId);
+  const course = await Model.LmsCourseModel.findOne({ _id: courseId, agencyId });
+  if (!course) {
+    const err = new Error('Course not found');
+    err.statusCode = 404;
+    throw err;
+  }
+  if (!req.file) {
+    const err = new Error('Image file is required');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const relativePath = `lms-certificates/${String(agencyId)}/${req.file.filename}`;
+  const lessonId = String(req.query?.lessonId || req.body?.lessonId || '').trim();
+  if (lessonId) {
+    const lesson = (course.lessons || []).find(
+      (row) => String(row._id) === lessonId || String(row.id) === lessonId,
+    );
+    if (!lesson) {
+      const err = new Error('Lesson not found');
+      err.statusCode = 404;
+      throw err;
+    }
+    lesson.coverImageUrl = relativePath;
+    course.markModified('lessons');
+    await course.save();
+    return formatCourse(course, agency);
+  }
+
+  return {
+    coverImagePath: relativePath,
+    coverImageUrl: functions.buildUploadUrl(relativePath),
+  };
 };
 
 const uploadCertificateTemplate = async (req, courseId) => {
@@ -746,6 +1252,203 @@ const uploadLmsBrandingAsset = async (req) => {
   agency.markModified('lmsBranding');
   await agency.save();
   return formatLmsBranding(agency);
+};
+
+const fallbackAssessmentQuestions = (course, lesson, count) => {
+  const topic = lesson?.title || course?.title || 'caregiver training';
+  const bank = [
+    {
+      prompt: `What is the most important safety practice related to ${topic}?`,
+      options: [
+        'Follow agency policy and use approved techniques',
+        'Skip documentation if the visit was short',
+        'Only report issues at the end of the month',
+        'Ask the client to handle risks alone',
+      ],
+      correctIndex: 0,
+    },
+    {
+      prompt: `When should a caregiver escalate concerns during ${topic}?`,
+      options: [
+        'Promptly, according to agency reporting procedures',
+        'Only if the client asks them to',
+        'After waiting one full week',
+        'Never — caregivers should not escalate',
+      ],
+      correctIndex: 0,
+    },
+    {
+      prompt: `Which action best protects client dignity during ${topic}?`,
+      options: [
+        'Explain steps, maintain privacy, and involve the client when possible',
+        'Rush through care without explanation',
+        'Leave doors open for convenience',
+        'Ignore client preferences to save time',
+      ],
+      correctIndex: 0,
+    },
+    {
+      prompt: `What should you do before starting ${topic} tasks?`,
+      options: [
+        'Wash hands / use PPE as required and confirm the care plan',
+        'Begin immediately without checking supplies',
+        'Skip introductions if you visited yesterday',
+        'Leave equipment setup for the next shift',
+      ],
+      correctIndex: 0,
+    },
+    {
+      prompt: `How should documentation be handled after ${topic}?`,
+      options: [
+        'Record accurate, timely notes per agency policy',
+        'Wait until the end of the week to document',
+        'Only document if something went wrong',
+        'Ask the client to write the note',
+      ],
+      correctIndex: 0,
+    },
+    {
+      prompt: `What is a key infection-control habit for caregivers?`,
+      options: [
+        'Hand hygiene before and after client contact',
+        'Reuse gloves between clients to save supplies',
+        'Wash hands only at the start of the day',
+        'Avoid hand hygiene when wearing a mask',
+      ],
+      correctIndex: 0,
+    },
+    {
+      prompt: `If equipment looks damaged during care, you should:`,
+      options: [
+        'Stop using it and report it according to policy',
+        'Continue using it carefully',
+        'Hide it and finish the visit',
+        'Ask the client to repair it',
+      ],
+      correctIndex: 0,
+    },
+    {
+      prompt: `Best practice for communication with clients is to:`,
+      options: [
+        'Speak clearly, listen actively, and confirm understanding',
+        'Use only medical jargon',
+        'Avoid answering client questions',
+        'Speak only to family members',
+      ],
+      correctIndex: 0,
+    },
+    {
+      prompt: `When is it appropriate to share client information?`,
+      options: [
+        'Only with authorized team members as needed for care',
+        'With friends outside work for advice',
+        'On social media if names are removed',
+        'With any household visitor who asks',
+      ],
+      correctIndex: 0,
+    },
+    {
+      prompt: `If you are unsure about a care step, you should:`,
+      options: [
+        'Check the care plan / ask a supervisor before proceeding',
+        'Guess based on similar past visits',
+        'Skip the step entirely without noting it',
+        'Ask the client to invent the procedure',
+      ],
+      correctIndex: 0,
+    },
+  ];
+  return bank.slice(0, count);
+};
+
+/** Generate assessment questions (AI) for placement after a lesson. */
+const generateAssessmentQuestions = async (req, courseId, payload = {}) => {
+  const agencyId = getAgencyId(req);
+  await requireLmsEnabled(agencyId);
+  const course = await Model.LmsCourseModel.findOne({ _id: courseId, agencyId });
+  if (!course) {
+    const err = new Error('Course not found');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const questionCount = Math.min(10, Math.max(1, Number(payload.questionCount) || 5));
+  const afterLessonOrder = Number.isFinite(Number(payload.afterLessonOrder))
+    ? Number(payload.afterLessonOrder)
+    : null;
+  const lessons = sortedLessons(course);
+  const lesson = afterLessonOrder === null
+    ? lessons[lessons.length - 1]
+    : lessons.find((row, idx) => lessonOrderOf(row, idx) === afterLessonOrder)
+      || lessons[Math.min(afterLessonOrder, lessons.length - 1)];
+
+  const title = String(payload.title || `Assessment after ${lesson?.title || 'lesson'}`).slice(0, 160);
+  let questions = fallbackAssessmentQuestions(course, lesson, questionCount);
+
+  const apiKey = process.env.GROQ_API_KEY;
+  if (apiKey) {
+    try {
+      const data = await groqChatCompletion(apiKey, {
+        model: process.env.GROQ_MODEL || 'openai/gpt-oss-120b',
+        temperature: 0.35,
+        messages: [
+          {
+            role: 'system',
+            content: 'You write multiple-choice quizzes for home-care caregiver training. Reply with valid JSON only.',
+          },
+          {
+            role: 'user',
+            content: `Create exactly ${questionCount} multiple-choice questions as JSON:
+{
+  "questions": [
+    { "prompt": string, "options": string[4], "correctIndex": number }
+  ]
+}
+Course: ${course.title}
+Category: ${course.category || 'Caregiver Training'}
+Level: ${course.level || 'Beginner'}
+Audience: ${course.targetAudience || 'Caregiver'}
+Focus lesson: ${lesson?.title || 'General course review'}
+Lesson description: ${String(lesson?.description || '').replace(/<[^>]+>/g, ' ').slice(0, 400)}
+Key topics: ${(lesson?.keyTopics || []).join(', ') || 'general caregiving'}
+Course objectives: ${(course.learningObjectives || []).slice(0, 5).join('; ') || 'none'}
+Rules:
+- Exactly ${questionCount} questions
+- Exactly 4 options each
+- correctIndex is 0-3
+- Practical, professional, home-care appropriate
+- No markdown`,
+          },
+        ],
+      });
+      const parsed = parseGroqJson(data?.choices?.[0]?.message?.content);
+      if (Array.isArray(parsed?.questions) && parsed.questions.length) {
+        questions = parsed.questions.slice(0, questionCount).map((q) => ({
+          prompt: String(q.prompt || '').slice(0, 400),
+          options: Array.isArray(q.options)
+            ? q.options.map((o) => String(o).slice(0, 200)).slice(0, 4)
+            : ['', '', '', ''],
+          correctIndex: Math.max(0, Math.min(3, Number(q.correctIndex) || 0)),
+        })).filter((q) => q.prompt);
+        while (questions.length < questionCount) {
+          questions.push(...fallbackAssessmentQuestions(course, lesson, questionCount - questions.length));
+        }
+        questions = questions.slice(0, questionCount);
+      }
+    } catch {
+      // Keep fallback questions
+    }
+  }
+
+  return {
+    title,
+    afterLessonOrder: afterLessonOrder === null
+      ? (lessons.length ? lessonOrderOf(lessons[lessons.length - 1], lessons.length - 1) : 0)
+      : afterLessonOrder,
+    questions,
+    questionCount: questions.length,
+    generatedWithAi: Boolean(apiKey),
+  };
 };
 
 const publishCourse = async (req, courseId) => updateCourse(req, courseId, { status: 'Published' });
@@ -881,7 +1584,29 @@ const enrollCaregivers = async (req, courseId, accountIds = [], options = {}) =>
     },
   }));
 
-  if (ops.length) await Model.LmsEnrollmentModel.bulkWrite(ops);
+  let newlyEnrolledIds = [];
+  if (ops.length) {
+    const existing = await Model.LmsEnrollmentModel.find({
+      agencyId,
+      courseId,
+      accountId: { $in: caregivers.map((cg) => cg._id) },
+    }).select('accountId').lean();
+    const already = new Set(existing.map((row) => String(row.accountId)));
+    newlyEnrolledIds = caregivers
+      .map((cg) => cg._id)
+      .filter((id) => !already.has(String(id)));
+    await Model.LmsEnrollmentModel.bulkWrite(ops);
+  }
+
+  if (newlyEnrolledIds.length) {
+    emitLmsEnrollmentNotifications({
+      agencyId,
+      course,
+      caregiverIds: newlyEnrolledIds,
+      enrolledByName: account?.fullName || 'your agency',
+    });
+  }
+
   return listEnrollments(req, courseId);
 };
 
@@ -911,10 +1636,10 @@ const signCertificate = async (req, courseId, payload = {}) => {
     throw err;
   }
 
-  const assessmentNeeded = course.assessmentRequired !== false
-    && (course.assessment?.questions || []).length > 0;
-  if (assessmentNeeded && !enrollment.assessmentSubmittedAt) {
-    const err = new Error('Caregiver has not submitted the assessment yet');
+  const assessments = getCourseAssessments(course);
+  const assessmentNeeded = course.assessmentRequired !== false && assessments.length > 0;
+  if (assessmentNeeded && !allAssessmentsPassed(course, enrollment)) {
+    const err = new Error('Caregiver has not passed every assessment yet');
     err.statusCode = 400;
     throw err;
   }
@@ -945,6 +1670,39 @@ const signCertificate = async (req, courseId, payload = {}) => {
   return formatCertificate(cert);
 };
 
+const createPendingCertificate = async ({
+  agencyId,
+  course,
+  enrollment,
+  account,
+  accountId,
+}) => {
+  if (course.certificateTemplate && course.certificateTemplate.enabled === false) {
+    return null;
+  }
+  let cert = await Model.LmsCertificateModel.findOne({ enrollmentId: enrollment._id });
+  if (cert) return cert;
+
+  const accountDoc = await Model.AgencyAccountModel.findById(accountId)
+    .select('fullName employeeId userId');
+  const recipient = buildRecipientFields(accountDoc || account, course);
+
+  cert = await Model.LmsCertificateModel.create({
+    agencyId,
+    courseId: course._id,
+    enrollmentId: enrollment._id,
+    accountId,
+    ...recipient,
+    certificateCode: `CTQ-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
+    appliedAt: new Date(),
+    issuedAt: null,
+    status: 'Pending',
+    signedByName: '',
+    signedAt: null,
+  });
+  return cert;
+};
+
 /** Caregiver applies for certificate — creates a Pending request for agency approval. */
 const applyForCertificate = async (req, courseId) => {
   const agencyId = getAgencyId(req);
@@ -972,15 +1730,15 @@ const applyForCertificate = async (req, courseId) => {
   }
   assertEnrollmentPaid(enrollment);
 
-  const assessmentNeeded = course.assessmentRequired !== false
-    && (course.assessment?.questions || []).length > 0;
+  const assessments = getCourseAssessments(course);
+  const assessmentNeeded = course.assessmentRequired !== false && assessments.length > 0;
   if (enrollment.status !== 'Completed') {
     const err = new Error('Complete all lessons before applying for a certificate');
     err.statusCode = 400;
     throw err;
   }
-  if (assessmentNeeded && !enrollment.assessmentSubmittedAt) {
-    const err = new Error('Submit the assessment before applying for a certificate');
+  if (assessmentNeeded && !allAssessmentsPassed(course, enrollment)) {
+    const err = new Error('Pass every assessment before applying for a certificate');
     err.statusCode = 400;
     throw err;
   }
@@ -990,27 +1748,17 @@ const applyForCertificate = async (req, courseId) => {
     return {
       ...formatCertificate(cert),
       message: cert.status === 'Pending'
-        ? 'Your application is pending agency review. Check Certificates for updates.'
+        ? 'Certificate approval pending. Track status under Certificates.'
         : 'Your certificate has already been issued.',
     };
   }
 
-  const accountDoc = await Model.AgencyAccountModel.findById(accountId)
-    .select('fullName employeeId userId');
-  const recipient = buildRecipientFields(accountDoc || account, course);
-
-  cert = await Model.LmsCertificateModel.create({
+  cert = await createPendingCertificate({
     agencyId,
-    courseId,
-    enrollmentId: enrollment._id,
+    course,
+    enrollment,
+    account,
     accountId,
-    ...recipient,
-    certificateCode: `CTQ-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
-    appliedAt: new Date(),
-    issuedAt: null,
-    status: 'Pending',
-    signedByName: '',
-    signedAt: null,
   });
 
   return {
@@ -1160,6 +1908,13 @@ const selfEnroll = async (req, courseId) => {
     currency: course.pricing?.currency || 'usd',
   });
 
+  emitLmsEnrollmentNotifications({
+    agencyId,
+    course,
+    caregiverIds: [accountId],
+    enrolledByName: '',
+  });
+
   return {
     enrollment: formatEnrollment(enrollment, course, agency),
     course: formatCourse(course, agency),
@@ -1223,16 +1978,25 @@ const getMyCourse = async (req, courseId) => {
   } else {
     formattedCourse = {
       ...formattedCourse,
-      lessons: (formattedCourse.lessons || []).map((lesson) => ({
+      lessons: (formattedCourse.lessons || []).map((lesson, index) => ({
         ...lesson,
-        locked: false,
+        locked: isLessonLockedByAssessment(course, enrollment, index),
+      })),
+      assessments: (formattedCourse.assessments || []).map((row) => ({
+        ...row,
+        passed: isAssessmentPassed(enrollment, row),
       })),
     };
   }
+
+  const pending = getPendingAssessment(course, enrollment);
+  formattedEnrollment.pendingAssessmentId = pending ? assessmentKey(pending) : '';
+
   return {
     course: formattedCourse,
     enrollment: formattedEnrollment,
     certificate: certificate ? formatCertificate(certificate) : null,
+    pendingAssessmentId: pending ? assessmentKey(pending) : '',
   };
 };
 
@@ -1460,38 +2224,68 @@ const completeLesson = async (req, courseId, lessonId) => {
   }
   assertLessonAccess(course, enrollment, lessonId);
 
+  const lessons = sortedLessons(course);
+  const lessonIndex = lessons.findIndex((l) => String(l._id) === String(lessonId));
+  if (lessonIndex >= 0 && isLessonLockedByAssessment(course, enrollment, lessonIndex)) {
+    const err = new Error('Pass the previous assessment before continuing this lesson');
+    err.statusCode = 403;
+    throw err;
+  }
+
   const completed = new Set((enrollment.completedLessonIds || []).map((id) => String(id)));
+  const alreadyDone = completed.has(String(lessonId));
   completed.add(String(lessonId));
   enrollment.completedLessonIds = [...completed];
   enrollment.currentLessonId = lessonId;
   enrollment.startedAt = enrollment.startedAt || new Date();
-  const total = (course.lessons || []).length || 1;
+  const total = lessons.length || 1;
   const allLessonsDone = completed.size >= total;
-  const assessmentNeeded = course.assessmentRequired !== false
-    && (course.assessment?.questions || []).length > 0;
+  const assessments = getCourseAssessments(course);
+  const assessmentNeeded = course.assessmentRequired !== false && assessments.length > 0;
   const hasFullAccess = !enrollmentNeedsPayment(enrollment);
+  const assessmentsOk = !assessmentNeeded || allAssessmentsPassed(course, enrollment);
 
-  // Preview-only learners can progress free lessons but cannot complete the paid course.
-  if (allLessonsDone && !assessmentNeeded && hasFullAccess) {
+  if (allLessonsDone && assessmentsOk && hasFullAccess) {
     enrollment.status = 'Completed';
     enrollment.progressPercent = 100;
     enrollment.completedAt = enrollment.completedAt || new Date();
-    enrollment.quizPassed = true;
-    enrollment.quizScore = enrollment.quizScore || 100;
+    if (!assessmentNeeded) {
+      enrollment.quizPassed = true;
+      enrollment.quizScore = enrollment.quizScore || 100;
+    }
   } else {
     enrollment.status = enrollment.status === 'Completed' ? 'Completed' : 'InProgress';
     enrollment.progressPercent = Math.min(99, Math.round((completed.size / total) * 100));
   }
   await enrollment.save();
 
-  return getMyCourse(req, courseId);
+  if (!alreadyDone) {
+    emitLmsLessonCompletedNotification({
+      agencyId,
+      course,
+      lesson,
+      caregiverId: accountId,
+      caregiverName: account?.fullName || '',
+    });
+  }
+
+  const pending = getPendingAssessment(course, enrollment);
+  const payload = await getMyCourse(req, courseId);
+  return {
+    ...payload,
+    pendingAssessmentId: pending ? assessmentKey(pending) : '',
+  };
 };
 
-const submitAssessment = async (req, courseId, answers = []) => {
+const submitAssessment = async (req, courseId, payload = {}) => {
   const agencyId = getAgencyId(req);
   await requireLmsEnabled(agencyId);
   const account = getAgencyAccount(req);
   const accountId = account?._id || account?.id;
+  const answers = Array.isArray(payload) ? payload : (payload.answers || []);
+  const requestedAssessmentId = String(
+    (!Array.isArray(payload) && payload.assessmentId) || '',
+  ).trim();
 
   const course = await Model.LmsCourseModel.findOne({ _id: courseId, agencyId, status: 'Published' });
   if (!course) {
@@ -1507,36 +2301,49 @@ const submitAssessment = async (req, courseId, answers = []) => {
   }
   assertEnrollmentPaid(enrollment);
 
-  if (enrollment.assessmentSubmittedAt) {
-    const err = new Error('Assessment already submitted. Only one attempt is allowed.');
+  const assessments = getCourseAssessments(course);
+  if (!assessments.length) {
+    const err = new Error('This course has no assessments');
     err.statusCode = 400;
     throw err;
   }
 
-  const questions = course.assessment?.questions || [];
-  const totalLessons = (course.lessons || []).length;
-  const lessonsDone = totalLessons === 0
-    || (enrollment.completedLessonIds || []).length >= totalLessons;
+  let assessment = requestedAssessmentId
+    ? assessments.find((row) => assessmentKey(row) === requestedAssessmentId)
+    : getPendingAssessment(course, enrollment) || assessments[assessments.length - 1];
 
-  if (!questions.length) {
-    enrollment.quizPassed = true;
-    enrollment.quizScore = 100;
-    enrollment.assessmentSubmittedAt = new Date();
-    enrollment.assessmentAnswers = [];
-    if (lessonsDone) {
-      enrollment.status = 'Completed';
-      enrollment.progressPercent = 100;
-      enrollment.completedAt = enrollment.completedAt || new Date();
-    }
-    await enrollment.save();
-    return {
-      ...(await getMyCourse(req, courseId)),
-      assessment: {
-        submitted: true,
-        message: 'Assessment submitted. Your agency will review your results.',
-      },
-    };
+  if (!assessment) {
+    const err = new Error('Assessment not found');
+    err.statusCode = 404;
+    throw err;
   }
+
+  if (isAssessmentPassed(enrollment, assessment)) {
+    const err = new Error('You already passed this assessment');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // Ensure the gate lesson is completed before taking the checkpoint.
+  const lessons = sortedLessons(course);
+  const gateOrder = Number(assessment.afterLessonOrder);
+  const gateIndex = lessons.findIndex((lesson, idx) => lessonOrderOf(lesson, idx) === gateOrder);
+  const resolvedGate = gateIndex >= 0 ? gateIndex : gateOrder;
+  const gateLesson = lessons[resolvedGate];
+  if (gateLesson) {
+    const done = (enrollment.completedLessonIds || []).some(
+      (id) => String(id) === String(gateLesson._id),
+    );
+    if (!done) {
+      const err = new Error('Complete the required lesson before taking this assessment');
+      err.statusCode = 400;
+      throw err;
+    }
+  }
+
+  const questions = assessment.questions || [];
+  const passMark = passScoreForAssessment(course, assessment);
+  const key = assessmentKey(assessment);
 
   const normalizedAnswers = questions.map((_, i) => (
     answers[i] === undefined || answers[i] === null || answers[i] === ''
@@ -1548,26 +2355,96 @@ const submitAssessment = async (req, courseId, answers = []) => {
   questions.forEach((q, i) => {
     if (Number(normalizedAnswers[i]) === Number(q.correctIndex)) correct += 1;
   });
-  const score = Math.round((correct / questions.length) * 100);
-  const passed = score >= (Number(course.passScore) || 80);
+  const score = questions.length ? Math.round((correct / questions.length) * 100) : 100;
+  const passed = score >= passMark;
 
-  // Score is stored for agency review only — never returned to the caregiver.
+  const attempts = [...(enrollment.assessmentAttempts || [])];
+  let attemptAssessmentId = key && key !== 'legacy-final' && key !== 'null'
+    ? key
+    : (assessment._id ? String(assessment._id) : '');
+  if (!attemptAssessmentId && assessments.length === 1 && assessment._id) {
+    attemptAssessmentId = String(assessment._id);
+  }
+
+  const priorForAssessment = attempts.filter(
+    (row) => String(row.assessmentId) === String(attemptAssessmentId),
+  );
+  const attemptNumber = priorForAssessment.length + 1;
+  const attemptDoc = {
+    assessmentId: attemptAssessmentId || undefined,
+    assessmentTitle: assessment.title || 'Assessment',
+    attemptNumber,
+    score,
+    passScore: passMark,
+    passed,
+    answers: normalizedAnswers,
+    submittedAt: new Date(),
+  };
+
+  if (attemptDoc.assessmentId) {
+    attempts.push(attemptDoc);
+    enrollment.assessmentAttempts = attempts;
+    enrollment.markModified('assessmentAttempts');
+  }
+
   enrollment.quizScore = score;
   enrollment.quizPassed = passed;
   enrollment.assessmentSubmittedAt = new Date();
   enrollment.assessmentAnswers = normalizedAnswers;
-  if (lessonsDone) {
+
+  const totalLessons = lessons.length;
+  const lessonsDone = totalLessons === 0
+    || (enrollment.completedLessonIds || []).length >= totalLessons;
+  const allPassed = allAssessmentsPassed(course, enrollment);
+  let certificateAutoApplied = false;
+
+  if (lessonsDone && allPassed) {
     enrollment.status = 'Completed';
     enrollment.progressPercent = 100;
     enrollment.completedAt = enrollment.completedAt || new Date();
+  } else {
+    enrollment.status = enrollment.status === 'Completed' ? 'Completed' : 'InProgress';
   }
   await enrollment.save();
 
+  emitLmsAssessmentSubmittedNotification({
+    agencyId,
+    course,
+    assessment,
+    caregiverId: accountId,
+    caregiverName: account?.fullName || '',
+    score,
+    passed,
+    attemptNumber,
+  });
+
+  if (lessonsDone && allPassed && passed) {
+    const cert = await createPendingCertificate({
+      agencyId,
+      course,
+      enrollment,
+      account,
+      accountId,
+    });
+    certificateAutoApplied = Boolean(cert);
+  }
+
+  const result = await getMyCourse(req, courseId);
   return {
-    ...(await getMyCourse(req, courseId)),
+    ...result,
     assessment: {
+      assessmentId: key,
       submitted: true,
-      message: 'Assessment submitted. Check Certificates after you apply — your agency will review and issue it.',
+      passed,
+      score,
+      passScore: passMark,
+      attemptNumber,
+      message: passed
+        ? (certificateAutoApplied
+          ? 'Assessment passed. Certificate request sent to your agency — track it under Certificates.'
+          : 'Assessment passed. You can continue to the next lesson.')
+        : `Score ${score}% — you need ${passMark}% to continue. Try again.`,
+      certificateAutoApplied,
     },
   };
 };
@@ -1584,6 +2461,8 @@ module.exports = {
   listEnrollments,
   enrollCaregivers,
   signCertificate,
+  uploadLessonCover,
+  uploadLessonDocument,
   uploadCertificateTemplate,
   uploadCertificateAsset,
   getLmsBranding,
@@ -1601,5 +2480,6 @@ module.exports = {
   confirmCoursePayment,
   rateCourse,
   generateAiDraft,
+  generateAssessmentQuestions,
   formatDuration,
 };

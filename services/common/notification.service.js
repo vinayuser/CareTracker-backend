@@ -36,6 +36,9 @@ const TYPES = {
   INVOICE_RECEIVED: 'billing.invoice.received',
   MESSAGE_RECEIVED: 'message.received',
   DEMO_ENQUIRY_RECEIVED: 'demo.enquiry.received',
+  LMS_COURSE_ENROLLED: 'lms.course.enrolled',
+  LMS_LESSON_COMPLETED: 'lms.lesson.completed',
+  LMS_ASSESSMENT_SUBMITTED: 'lms.assessment.submitted',
 };
 
 const toOid = (value) => {
