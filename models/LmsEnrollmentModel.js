@@ -13,6 +13,19 @@ const LmsEnrollmentSchema = new mongoose.Schema(
     progressPercent: { type: Number, default: 0, min: 0, max: 100 },
     completedLessonIds: { type: [mongoose.Schema.Types.ObjectId], default: [] },
     currentLessonId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    /** Per-lesson video watch progress (server source of truth for resume / unlock). */
+    lessonVideoProgress: {
+      type: [{
+        lessonId: { type: mongoose.Schema.Types.ObjectId, required: true },
+        positionSeconds: { type: Number, default: 0, min: 0 },
+        maxWatchedSeconds: { type: Number, default: 0, min: 0 },
+        durationSeconds: { type: Number, default: 0, min: 0 },
+        watched: { type: Boolean, default: false },
+        watchedAt: { type: Date, default: null },
+        updatedAt: { type: Date, default: Date.now },
+      }],
+      default: [],
+    },
     quizScore: { type: Number, default: null },
     quizPassed: { type: Boolean, default: false },
     /** Legacy single-assessment fields — mirrored from the latest / final attempt. */

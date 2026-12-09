@@ -219,6 +219,20 @@ module.exports.getMyCourse = async (req, res, next) => {
   }
 };
 
+module.exports.saveLessonVideoProgress = async (req, res, next) => {
+  try {
+    const data = await LmsService.saveLessonVideoProgress(
+      req,
+      req.params.id,
+      req.params.lessonId,
+      req.body || {},
+    );
+    return res.success('Video progress saved', data);
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports.completeLesson = async (req, res, next) => {
   try {
     const data = await LmsService.completeLesson(req, req.params.id, req.params.lessonId);

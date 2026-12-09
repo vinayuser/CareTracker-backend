@@ -70,9 +70,13 @@ const AgencySchema = new mongoose.Schema(
     lmsBranding: {
       logoPath: { type: String, default: '' },
       logoName: { type: String, default: '' },
+      /** Percent of default logo size on certificates (50–200). */
+      logoSize: { type: Number, default: 100, min: 50, max: 200 },
       watermarkPath: { type: String, default: '' },
       watermarkName: { type: String, default: '' },
       watermarkOpacity: { type: Number, default: 0.12, min: 0, max: 1 },
+      /** Percent of default watermark size on certificates (50–200). */
+      watermarkSize: { type: Number, default: 100, min: 50, max: 200 },
     },
   },
   {

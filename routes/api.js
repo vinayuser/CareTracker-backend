@@ -559,6 +559,7 @@ router.get('/caregiver/lms/catalog', Auth.authenticate('caregiver'), Controller.
 router.get('/caregiver/lms/courses/:id/overview', Auth.authenticate('caregiver'), Controller.LmsController.getCourseOverview);
 router.post('/caregiver/lms/courses/:id/enroll', Auth.authenticate('caregiver'), Controller.LmsController.selfEnroll);
 router.get('/caregiver/lms/courses/:id', Auth.authenticate('caregiver'), Controller.LmsController.getMyCourse);
+router.post('/caregiver/lms/courses/:id/lessons/:lessonId/video-progress', Auth.authenticate('caregiver'), Controller.LmsController.saveLessonVideoProgress);
 router.post('/caregiver/lms/courses/:id/lessons/:lessonId/complete', Auth.authenticate('caregiver'), Controller.LmsController.completeLesson);
 router.post('/caregiver/lms/courses/:id/assessment', Auth.authenticate('caregiver'), Controller.LmsController.submitAssessment);
 router.post('/caregiver/lms/courses/:id/certificate/apply', Auth.authenticate('caregiver'), Controller.LmsController.applyForCertificate);

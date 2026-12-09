@@ -37,6 +37,12 @@ const requireLmsEnabled = async (agencyId) => {
   return agency;
 };
 
+const clampBrandSize = (value, fallback = 100) => {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(200, Math.max(50, Math.round(n)));
+};
+
 const formatLmsBranding = (agency) => {
   if (!agency) {
     return {
@@ -44,10 +50,12 @@ const formatLmsBranding = (agency) => {
       logoPath: '',
       logoName: '',
       logoUrl: '',
+      logoSize: 100,
       watermarkPath: '',
       watermarkName: '',
       watermarkUrl: '',
       watermarkOpacity: 0.12,
+      watermarkSize: 100,
     };
   }
   const branding = agency.lmsBranding || {};
@@ -58,10 +66,12 @@ const formatLmsBranding = (agency) => {
     logoPath,
     logoName: branding.logoName || '',
     logoUrl: logoPath ? functions.buildUploadUrl(logoPath) : '',
+    logoSize: clampBrandSize(branding.logoSize, 100),
     watermarkPath,
     watermarkName: branding.watermarkName || '',
     watermarkUrl: watermarkPath ? functions.buildUploadUrl(watermarkPath) : '',
     watermarkOpacity: Math.min(1, Math.max(0, Number(branding.watermarkOpacity) || 0.12)),
+    watermarkSize: clampBrandSize(branding.watermarkSize, 100),
   };
 };
 
@@ -74,10 +84,12 @@ const applyAgencyCertificateBranding = (certificateTemplate = {}, agency = null)
     logoPath: branding.logoPath,
     logoName: branding.logoName,
     logoUrl: branding.logoUrl,
+    logoSize: branding.logoSize,
     watermarkPath: branding.watermarkPath,
     watermarkName: branding.watermarkName,
     watermarkUrl: branding.watermarkUrl,
     watermarkOpacity: branding.watermarkOpacity,
+    watermarkSize: branding.watermarkSize,
   };
 };
 
@@ -134,6 +146,11 @@ const formatCourse = (doc, agency = null) => {
     if (/^https?:\/\//i.test(raw) || raw.startsWith('/api/')) return raw;
     return functions.buildUploadUrl(raw);
   };
+  const isPlaceholderCover = (value) => {
+    const raw = String(value || '').trim();
+    if (!raw) return true;
+    return /unsplash\.com|images\.pexels\.com|picsum\.photos/i.test(raw);
+  };
 
   const lessons = Array.isArray(client.lessons) ? client.lessons : [];
   client.lessons = lessons.map((lesson, index) => ({
@@ -147,6 +164,15 @@ const formatCourse = (doc, agency = null) => {
       : [],
     isFreePreview: !isPaid || index < freePreviewLessons,
   }));
+  client.coverImageUrl = resolveUploadField(client.coverImageUrl);
+  // Course cards should show a real uploaded image — use the first lesson cover when
+  // the course cover is empty or still a stock/AI placeholder.
+  if (isPlaceholderCover(client.coverImageUrl)) {
+    const lessonCover = client.lessons.find((lesson) => (
+      lesson.coverImageUrl && !isPlaceholderCover(lesson.coverImageUrl)
+    ))?.coverImageUrl;
+    if (lessonCover) client.coverImageUrl = lessonCover;
+  }
   const assessments = getCourseAssessments(doc);
   client.assessments = assessments.map((row) => {
     const formatted = functions.toClientDoc(row) || { ...row };
@@ -272,19 +298,64 @@ const isLessonLockedByAssessment = (course, enrollment, lessonIndex) => {
   return false;
 };
 
-/** Next assessment that is due (prior lesson completed, not yet passed). */
-const getPendingAssessment = (course, enrollment) => {
+/** Later lessons stay locked until earlier lessons are completed. */
+const isLessonLockedBySequence = (course, enrollment, lessonIndex) => {
+  if (lessonIndex <= 0) return false;
   const lessons = sortedLessons(course);
   const completed = new Set((enrollment?.completedLessonIds || []).map((id) => String(id)));
-  const assessments = getCourseAssessments(course);
+  for (let i = 0; i < lessonIndex; i += 1) {
+    const prev = lessons[i];
+    if (!prev) continue;
+    if (!completed.has(String(prev._id || prev.id))) return true;
+  }
+  return false;
+};
+
+const isLessonLocked = (course, enrollment, lessonIndex) => (
+  isLessonLockedByAssessment(course, enrollment, lessonIndex)
+  || isLessonLockedBySequence(course, enrollment, lessonIndex)
+);
+
+/** Whether an assessment may be taken now (bound lesson done + earlier checkpoints passed). */
+const isAssessmentUnlockedForEnrollment = (course, enrollment, assessment) => {
+  if (!assessment) return false;
+  if (isAssessmentPassed(enrollment, assessment)) return true;
+
+  const lessons = sortedLessons(course);
+  const completed = new Set((enrollment?.completedLessonIds || []).map((id) => String(id)));
+  const assessments = getCourseAssessments(course)
+    .slice()
+    .sort((a, b) => Number(a.afterLessonOrder) - Number(b.afterLessonOrder));
+
+  const gateOrder = Number(assessment.afterLessonOrder);
+  const gateIndex = lessons.findIndex((lesson, idx) => lessonOrderOf(lesson, idx) === gateOrder);
+  const resolvedGate = gateIndex >= 0 ? gateIndex : gateOrder;
+
+  // All lessons up to the bound lesson must be completed.
+  for (let i = 0; i <= resolvedGate; i += 1) {
+    const lesson = lessons[i];
+    if (!lesson) continue;
+    if (!completed.has(String(lesson._id || lesson.id))) return false;
+  }
+
+  // Every earlier pathway assessment (sorted by lesson order) must already be passed.
+  for (const prior of assessments) {
+    if (assessmentKey(prior) === assessmentKey(assessment)) break;
+    if (!isAssessmentPassed(enrollment, prior)) return false;
+  }
+
+  return true;
+};
+
+/** Next assessment that is due (prior lessons completed, earlier checkpoints passed). */
+const getPendingAssessment = (course, enrollment) => {
+  const assessments = getCourseAssessments(course)
+    .slice()
+    .sort((a, b) => Number(a.afterLessonOrder) - Number(b.afterLessonOrder));
   for (const assessment of assessments) {
     if (isAssessmentPassed(enrollment, assessment)) continue;
-    const gateOrder = Number(assessment.afterLessonOrder);
-    const gateIndex = lessons.findIndex((lesson, idx) => lessonOrderOf(lesson, idx) === gateOrder);
-    const resolvedGate = gateIndex >= 0 ? gateIndex : gateOrder;
-    const gateLesson = lessons[resolvedGate];
-    if (!gateLesson) continue;
-    if (!completed.has(String(gateLesson._id || gateLesson.id))) continue;
+    // Stop at the first incomplete checkpoint — do not skip ahead.
+    if (!isAssessmentUnlockedForEnrollment(course, enrollment, assessment)) return null;
     return assessment;
   }
   return null;
@@ -490,6 +561,17 @@ const formatEnrollment = (doc, course, agency = null, { forCaregiver = false } =
     }))
     : [];
   client.assessmentHistory = client.assessmentAttempts;
+  client.lessonVideoProgress = Array.isArray(doc.lessonVideoProgress)
+    ? doc.lessonVideoProgress.map((row) => ({
+      lessonId: String(row.lessonId || ''),
+      positionSeconds: Math.max(0, Number(row.positionSeconds) || 0),
+      maxWatchedSeconds: Math.max(0, Number(row.maxWatchedSeconds) || 0),
+      durationSeconds: Math.max(0, Number(row.durationSeconds) || 0),
+      watched: Boolean(row.watched),
+      watchedAt: row.watchedAt || null,
+      updatedAt: row.updatedAt || null,
+    }))
+    : [];
   if (course) {
     const formattedCourse = formatCourse(course, agency);
     client.course = formattedCourse;
@@ -915,6 +997,17 @@ const updateCourse = async (req, courseId, payload = {}) => {
       0,
     );
     if (lessonTotal > 0) course.durationMinutes = lessonTotal;
+
+    const existingCover = String(course.coverImageUrl || '').trim();
+    const coverIsPlaceholder = !existingCover
+      || /unsplash\.com|images\.pexels\.com|picsum\.photos/i.test(existingCover);
+    if (coverIsPlaceholder) {
+      const lessonCover = normalizedLessons.find((lesson) => {
+        const url = String(lesson.coverImageUrl || '').trim();
+        return url && !/unsplash\.com|images\.pexels\.com|picsum\.photos/i.test(url);
+      })?.coverImageUrl;
+      if (lessonCover) course.coverImageUrl = lessonCover;
+    }
   }
 
   if (payload.assessments !== undefined || payload.assessment !== undefined) {
@@ -959,6 +1052,8 @@ const updateCourse = async (req, courseId, payload = {}) => {
       accentColor: keep('accentColor', '#C9A227'),
       signerName: keep('signerName'),
       signerLabel: keep('signerLabel', 'Authorized Signature'),
+      signatureText: keep('signatureText'),
+      signatureStyleId: keep('signatureStyleId', 'great-vibes'),
       signatureImagePath: keep('signatureImagePath'),
       signatureImageName: keep('signatureImageName'),
       signatureDataUrl: keep('signatureDataUrl'),
@@ -1115,14 +1210,24 @@ const uploadLessonCover = async (req, courseId) => {
     }
     lesson.coverImageUrl = relativePath;
     course.markModified('lessons');
+    // Keep course card image in sync with uploaded lesson art.
+    const existingCover = String(course.coverImageUrl || '').trim();
+    const coverIsPlaceholder = !existingCover
+      || /unsplash\.com|images\.pexels\.com|picsum\.photos/i.test(existingCover);
+    const lessonIndex = (course.lessons || []).findIndex(
+      (row) => String(row._id) === lessonId || String(row.id) === lessonId,
+    );
+    if (coverIsPlaceholder || lessonIndex === 0) {
+      course.coverImageUrl = relativePath;
+    }
     await course.save();
     return formatCourse(course, agency);
   }
 
-  return {
-    coverImagePath: relativePath,
-    coverImageUrl: functions.buildUploadUrl(relativePath),
-  };
+  // No lessonId — treat as course cover upload.
+  course.coverImageUrl = relativePath;
+  await course.save();
+  return formatCourse(course, agency);
 };
 
 const uploadCertificateTemplate = async (req, courseId) => {
@@ -1204,12 +1309,20 @@ const updateLmsBranding = async (req, payload = {}) => {
   if (payload.watermarkOpacity !== undefined) {
     opacity = Math.min(1, Math.max(0, Number(payload.watermarkOpacity)));
   }
+  const logoSize = payload.logoSize !== undefined
+    ? clampBrandSize(payload.logoSize, 100)
+    : clampBrandSize(prev.logoSize, 100);
+  const watermarkSize = payload.watermarkSize !== undefined
+    ? clampBrandSize(payload.watermarkSize, 100)
+    : clampBrandSize(prev.watermarkSize, 100);
   agency.lmsBranding = {
     logoPath: prev.logoPath || '',
     logoName: prev.logoName || '',
+    logoSize,
     watermarkPath: prev.watermarkPath || '',
     watermarkName: prev.watermarkName || '',
     watermarkOpacity: Number.isFinite(opacity) ? opacity : 0.12,
+    watermarkSize,
   };
   agency.markModified('lmsBranding');
   await agency.save();
@@ -1237,9 +1350,11 @@ const uploadLmsBrandingAsset = async (req) => {
   const next = {
     logoPath: prev.logoPath || '',
     logoName: prev.logoName || '',
+    logoSize: clampBrandSize(prev.logoSize, 100),
     watermarkPath: prev.watermarkPath || '',
     watermarkName: prev.watermarkName || '',
     watermarkOpacity: Math.min(1, Math.max(0, Number(prev.watermarkOpacity) || 0.12)),
+    watermarkSize: clampBrandSize(prev.watermarkSize, 100),
   };
   if (assetType === 'logo') {
     next.logoPath = relativePath;
@@ -1656,13 +1771,38 @@ const signCertificate = async (req, courseId, payload = {}) => {
     err.statusCode = 400;
     throw err;
   }
-  if (cert.status === 'Issued' && cert.signedAt) {
+
+  const template = course.certificateTemplate || {};
+  const templateSignature = template.signatureDataUrl
+    || (template.signatureImagePath ? functions.buildUploadUrl(template.signatureImagePath) : '')
+    || '';
+  const existingSignature = String(cert.signatureDataUrl || '').trim();
+  const existingIsBlank = !existingSignature
+    || (existingSignature.startsWith('data:image') && existingSignature.length < 4000);
+  // Always prefer the course template signature when present.
+  const nextSignature = templateSignature || signatureDataUrl || (!existingIsBlank ? existingSignature : '') || '';
+  const nextSigner = template.signerName
+    || signedByName
+    || account?.fullName
+    || cert.signedByName
+    || 'Agency Administrator';
+  const alreadyIssued = cert.status === 'Issued' && Boolean(cert.signedAt);
+  const missingSignature = existingIsBlank;
+  const allowReissue = Boolean(payload.reissue) || missingSignature;
+
+  // Already issued with a signature — only update when explicitly reissuing.
+  if (alreadyIssued && !allowReissue) {
     return formatCertificate(cert);
+  }
+  if (!nextSignature) {
+    const err = new Error('No signature available. Save one on the course certificate designer first.');
+    err.statusCode = 400;
+    throw err;
   }
 
   Object.assign(cert, recipient);
-  cert.signatureDataUrl = signatureDataUrl || cert.signatureDataUrl || '';
-  cert.signedByName = signedByName || account?.fullName || 'Agency Administrator';
+  cert.signatureDataUrl = nextSignature;
+  cert.signedByName = nextSigner;
   cert.signedAt = new Date();
   cert.issuedAt = cert.issuedAt || new Date();
   cert.status = 'Issued';
@@ -1973,18 +2113,29 @@ const getMyCourse = async (req, courseId) => {
           locked: true,
         };
       }),
+      // Keep pathway assessment titles in the outline; hide questions until unlocked.
       assessment: { questions: [] },
+      assessments: (formattedCourse.assessments || []).map((row) => ({
+        id: row.id,
+        title: row.title,
+        afterLessonOrder: row.afterLessonOrder,
+        questionCount: row.questionCount,
+        passScore: row.passScore,
+        questions: [],
+        passed: false,
+      })),
     };
   } else {
     formattedCourse = {
       ...formattedCourse,
       lessons: (formattedCourse.lessons || []).map((lesson, index) => ({
         ...lesson,
-        locked: isLessonLockedByAssessment(course, enrollment, index),
+        locked: isLessonLocked(course, enrollment, index),
       })),
       assessments: (formattedCourse.assessments || []).map((row) => ({
         ...row,
         passed: isAssessmentPassed(enrollment, row),
+        unlocked: isAssessmentUnlockedForEnrollment(course, enrollment, row),
       })),
     };
   }
@@ -2017,20 +2168,46 @@ const getCourseOverview = async (req, courseId) => {
   const enrollment = await Model.LmsEnrollmentModel.findOne({ agencyId, courseId, accountId });
   const formatted = formatCourse(course, agency);
   const freeCount = getFreePreviewCount(course);
-  const curriculum = sortedLessons(course).map((lesson, index) => ({
-    id: String(lesson._id),
-    title: lesson.title,
-    description: lesson.description || '',
-    durationMinutes: lesson.durationMinutes || 10,
-    order: lesson.order ?? index,
-    isFreePreview: !formatted.pricing.isPaid || index < freeCount,
-  }));
+  const assessments = getCourseAssessments(course);
+  const curriculum = [];
+  sortedLessons(course).forEach((lesson, index) => {
+    const order = Number.isFinite(Number(lesson.order)) ? Number(lesson.order) : index;
+    curriculum.push({
+      type: 'lesson',
+      id: String(lesson._id),
+      title: lesson.title,
+      description: lesson.description || '',
+      durationMinutes: lesson.durationMinutes || 10,
+      order,
+      isFreePreview: !formatted.pricing.isPaid || index < freeCount,
+    });
+    assessments
+      .filter((assessment) => Number(assessment.afterLessonOrder) === order)
+      .forEach((assessment) => {
+        curriculum.push({
+          type: 'assessment',
+          id: assessmentKey(assessment),
+          title: assessment.title || 'Assessment',
+          afterLessonOrder: Number(assessment.afterLessonOrder),
+          questionCount: (assessment.questions || []).length,
+          passScore: passScoreForAssessment(course, assessment),
+        });
+      });
+  });
 
   return {
     course: {
       ...formatted,
       lessons: undefined,
+      // Keep assessment metadata for the overview UI; hide question answers.
       assessment: undefined,
+      assessments: (formatted.assessments || []).map((row) => ({
+        id: row.id,
+        title: row.title,
+        afterLessonOrder: row.afterLessonOrder,
+        questionCount: row.questionCount,
+        passScore: passScoreForAssessment(course, row),
+      })),
       curriculum,
       freePreviewLessons: formatted.pricing.freePreviewLessons,
     },
@@ -2226,8 +2403,12 @@ const completeLesson = async (req, courseId, lessonId) => {
 
   const lessons = sortedLessons(course);
   const lessonIndex = lessons.findIndex((l) => String(l._id) === String(lessonId));
-  if (lessonIndex >= 0 && isLessonLockedByAssessment(course, enrollment, lessonIndex)) {
-    const err = new Error('Pass the previous assessment before continuing this lesson');
+  if (lessonIndex >= 0 && isLessonLocked(course, enrollment, lessonIndex)) {
+    const err = new Error(
+      isLessonLockedByAssessment(course, enrollment, lessonIndex)
+        ? 'Pass the previous assessment before continuing this lesson'
+        : 'Complete the previous lesson before continuing',
+    );
     err.statusCode = 403;
     throw err;
   }
@@ -2270,11 +2451,124 @@ const completeLesson = async (req, courseId, lessonId) => {
   }
 
   const pending = getPendingAssessment(course, enrollment);
-  const payload = await getMyCourse(req, courseId);
+  const result = await getMyCourse(req, courseId);
   return {
-    ...payload,
+    ...result,
     pendingAssessmentId: pending ? assessmentKey(pending) : '',
   };
+};
+
+/** Persist caregiver lesson video resume / watched state (server source of truth). */
+const saveLessonVideoProgress = async (req, courseId, lessonId, payload = {}) => {
+  const agencyId = getAgencyId(req);
+  await requireLmsEnabled(agencyId);
+  const account = getAgencyAccount(req);
+  const accountId = account?._id || account?.id;
+
+  const course = await Model.LmsCourseModel.findOne({ _id: courseId, agencyId, status: 'Published' });
+  if (!course) {
+    const err = new Error('Course not found');
+    err.statusCode = 404;
+    throw err;
+  }
+  const lesson = (course.lessons || []).find((row) => String(row._id) === String(lessonId));
+  if (!lesson) {
+    const err = new Error('Lesson not found');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const enrollment = await Model.LmsEnrollmentModel.findOne({ agencyId, courseId, accountId });
+  if (!enrollment) {
+    const err = new Error('You are not enrolled in this course');
+    err.statusCode = 403;
+    throw err;
+  }
+  assertEnrollmentPaid(enrollment);
+  assertLessonAccess(course, enrollment, lessonId);
+
+  const lessons = sortedLessons(course);
+  const lessonIndex = lessons.findIndex((row) => String(row._id) === String(lessonId));
+  if (lessonIndex >= 0 && isLessonLocked(course, enrollment, lessonIndex)) {
+    const err = new Error('This lesson is locked');
+    err.statusCode = 403;
+    throw err;
+  }
+
+  const rows = [...(enrollment.lessonVideoProgress || [])];
+  const idx = rows.findIndex((row) => String(row.lessonId) === String(lessonId));
+  const existing = idx >= 0 ? rows[idx] : null;
+  const positionSeconds = Math.max(0, Number(payload.positionSeconds) || 0);
+  const incomingMax = Math.max(0, Number(payload.maxWatchedSeconds) || 0);
+  const resolvedDuration = Math.max(
+    0,
+    Number(payload.durationSeconds) || 0,
+    Number(existing?.durationSeconds) || 0,
+  );
+  // Never let position / max jump past a known duration.
+  const cappedPosition = resolvedDuration > 0
+    ? Math.min(positionSeconds, resolvedDuration)
+    : positionSeconds;
+  const cappedIncomingMax = resolvedDuration > 0
+    ? Math.min(Math.max(incomingMax, cappedPosition), resolvedDuration)
+    : Math.max(incomingMax, cappedPosition);
+  const maxWatchedSeconds = Math.max(
+    Number(existing?.maxWatchedSeconds) || 0,
+    cappedIncomingMax,
+  );
+  // Require a real duration and ~95% watched. Ignore client `watched` flag.
+  const watched = resolvedDuration >= 15 && (
+    maxWatchedSeconds / resolvedDuration >= 0.95
+    || maxWatchedSeconds >= resolvedDuration - 2
+  );
+
+  const nextRow = {
+    lessonId,
+    // Store playhead (not cumulative). Cap to furthest watched.
+    positionSeconds: Math.min(cappedPosition, maxWatchedSeconds),
+    maxWatchedSeconds,
+    durationSeconds: resolvedDuration,
+    watched,
+    watchedAt: watched ? (existing?.watchedAt || new Date()) : null,
+    updatedAt: new Date(),
+  };
+  if (idx >= 0) rows[idx] = { ...existing?.toObject?.() || existing, ...nextRow };
+  else rows.push(nextRow);
+
+  enrollment.lessonVideoProgress = rows;
+  enrollment.markModified('lessonVideoProgress');
+  enrollment.currentLessonId = lessonId;
+  enrollment.startedAt = enrollment.startedAt || new Date();
+  if (enrollment.status === 'NotStarted') enrollment.status = 'InProgress';
+
+  // Repair earlier false unlocks (watched saved before duration was known).
+  if (!watched && existing?.watched) {
+    enrollment.completedLessonIds = (enrollment.completedLessonIds || []).filter(
+      (id) => String(id) !== String(lessonId),
+    );
+    if (enrollment.status === 'Completed') {
+      enrollment.status = 'InProgress';
+      enrollment.progressPercent = Math.min(
+        99,
+        Math.round(((enrollment.completedLessonIds || []).length / Math.max(1, lessons.length)) * 100),
+      );
+      enrollment.completedAt = null;
+    }
+  }
+
+  await enrollment.save();
+
+  // Fully watched videos complete the lesson so pathway unlocks after refresh too.
+  if (watched) {
+    const alreadyDone = (enrollment.completedLessonIds || []).some(
+      (id) => String(id) === String(lessonId),
+    );
+    if (!alreadyDone) {
+      return completeLesson(req, courseId, lessonId);
+    }
+  }
+
+  return getMyCourse(req, courseId);
 };
 
 const submitAssessment = async (req, courseId, payload = {}) => {
@@ -2324,22 +2618,15 @@ const submitAssessment = async (req, courseId, payload = {}) => {
     throw err;
   }
 
-  // Ensure the gate lesson is completed before taking the checkpoint.
-  const lessons = sortedLessons(course);
-  const gateOrder = Number(assessment.afterLessonOrder);
-  const gateIndex = lessons.findIndex((lesson, idx) => lessonOrderOf(lesson, idx) === gateOrder);
-  const resolvedGate = gateIndex >= 0 ? gateIndex : gateOrder;
-  const gateLesson = lessons[resolvedGate];
-  if (gateLesson) {
-    const done = (enrollment.completedLessonIds || []).some(
-      (id) => String(id) === String(gateLesson._id),
+  if (!isAssessmentUnlockedForEnrollment(course, enrollment, assessment)) {
+    const err = new Error(
+      'Complete the previous lessons and assessments before taking this checkpoint',
     );
-    if (!done) {
-      const err = new Error('Complete the required lesson before taking this assessment');
-      err.statusCode = 400;
-      throw err;
-    }
+    err.statusCode = 400;
+    throw err;
   }
+
+  const lessons = sortedLessons(course);
 
   const questions = assessment.questions || [];
   const passMark = passScoreForAssessment(course, assessment);
@@ -2475,6 +2762,7 @@ module.exports = {
   getCourseOverview,
   getMyCourse,
   completeLesson,
+  saveLessonVideoProgress,
   submitAssessment,
   createCoursePaymentIntent,
   confirmCoursePayment,

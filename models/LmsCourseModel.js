@@ -107,9 +107,11 @@ const LmsCourseSchema = new mongoose.Schema(
       backgroundStyle: { type: String, default: 'parchment' },
       logoPath: { type: String, default: '' },
       logoName: { type: String, default: '' },
+      logoSize: { type: Number, default: 100, min: 50, max: 200 },
       watermarkPath: { type: String, default: '' },
       watermarkName: { type: String, default: '' },
       watermarkOpacity: { type: Number, default: 0.12, min: 0, max: 1 },
+      watermarkSize: { type: Number, default: 100, min: 50, max: 200 },
       /** Default agency signature baked into the design */
       signatureImagePath: { type: String, default: '' },
       signatureImageName: { type: String, default: '' },
