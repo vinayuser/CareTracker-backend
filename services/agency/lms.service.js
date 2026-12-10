@@ -100,6 +100,29 @@ const initialsFromName = (name = '') => {
   return `${parts[0][0] || ''}${parts[parts.length - 1][0] || ''}`.toUpperCase();
 };
 
+const MIN_READING_WORDS = 500;
+
+const htmlToPlainText = (html = '') => String(html || '')
+  .replace(/<br\s*\/?>/gi, ' ')
+  .replace(/<\/p>/gi, ' ')
+  .replace(/<[^>]*>/g, ' ')
+  .replace(/&nbsp;/gi, ' ')
+  .replace(/&amp;/gi, '&')
+  .replace(/&lt;/gi, '<')
+  .replace(/&gt;/gi, '>')
+  .replace(/\s+/g, ' ')
+  .trim();
+
+const htmlWordCount = (html = '') => {
+  const plain = htmlToPlainText(html);
+  if (!plain) return 0;
+  return plain.split(/\s+/).filter(Boolean).length;
+};
+
+const lessonHasVideo = (lesson) => Boolean(String(lesson?.videoUrl || '').trim());
+const lessonHasReadingContent = (lesson) => htmlWordCount(lesson?.contentHtml) >= MIN_READING_WORDS;
+const lessonHasRequiredMaterial = (lesson) => lessonHasVideo(lesson) || lessonHasReadingContent(lesson);
+
 const formatCourse = (doc, agency = null) => {
   const client = functions.toClientDoc(doc);
   if (!client) return null;
@@ -153,17 +176,24 @@ const formatCourse = (doc, agency = null) => {
   };
 
   const lessons = Array.isArray(client.lessons) ? client.lessons : [];
-  client.lessons = lessons.map((lesson, index) => ({
-    ...lesson,
-    coverImageUrl: resolveUploadField(lesson.coverImageUrl),
-    resources: Array.isArray(lesson.resources)
-      ? lesson.resources.map((resource) => ({
-        ...resource,
-        url: resolveUploadField(resource.url),
-      }))
-      : [],
-    isFreePreview: !isPaid || index < freePreviewLessons,
-  }));
+  client.lessons = lessons.map((lesson, index) => {
+    const hasVideo = Boolean(String(lesson.videoUrl || '').trim());
+    const wordCount = htmlWordCount(lesson.contentHtml);
+    const hasReading = wordCount >= MIN_READING_WORDS;
+    return {
+      ...lesson,
+      coverImageUrl: resolveUploadField(lesson.coverImageUrl),
+      resources: Array.isArray(lesson.resources)
+        ? lesson.resources.map((resource) => ({
+          ...resource,
+          url: resolveUploadField(resource.url),
+        }))
+        : [],
+      isFreePreview: !isPaid || index < freePreviewLessons,
+      wordCount,
+      deliveryType: hasVideo ? 'video' : (hasReading ? 'reading' : 'incomplete'),
+    };
+  });
   client.coverImageUrl = resolveUploadField(client.coverImageUrl);
   // Course cards should show a real uploaded image — use the first lesson cover when
   // the course cover is empty or still a stock/AI placeholder.
@@ -715,6 +745,7 @@ const fallbackCourseDraft = (payload) => {
   const lessonCount = Math.min(12, Math.max(1, Number(payload.lessonCount) || 5));
   const durationMinutes = Number(payload.durationMinutes) || 60;
   const perLesson = Math.max(5, Math.round(durationMinutes / lessonCount));
+  const blankManual = payload.useAi === false;
   const topics = [
     'Introduction & Safety Basics',
     'Infection Prevention',
@@ -727,18 +758,22 @@ const fallbackCourseDraft = (payload) => {
   ];
 
   const lessons = Array.from({ length: lessonCount }, (_, i) => ({
-    title: topics[i] || `Lesson ${i + 1}`,
-    description: `Core training for ${title} — lesson ${i + 1}.`,
+    title: blankManual ? `Lesson ${i + 1}` : (topics[i] || `Lesson ${i + 1}`),
+    description: blankManual ? '' : `Core training for ${title} — lesson ${i + 1}.`,
     durationMinutes: perLesson,
-    contentHtml: `<p>Review the key practices for <strong>${topics[i] || `Lesson ${i + 1}`}</strong> and apply them during daily care.</p>`,
+    contentHtml: blankManual
+      ? '<p></p>'
+      : `<p>Review the key practices for <strong>${topics[i] || `Lesson ${i + 1}`}</strong> and apply them during daily care.</p>`,
     videoUrl: '',
     coverImageUrl: '',
-    keyTopics: [
+    keyTopics: blankManual ? [] : [
       `${topics[i] || 'Topic'} fundamentals`,
       'Hands-on checklist',
       'Common mistakes to avoid',
     ],
-    learningObjectives: [`Demonstrate understanding of ${topics[i] || `lesson ${i + 1}`}`],
+    learningObjectives: blankManual
+      ? []
+      : [`Demonstrate understanding of ${topics[i] || `lesson ${i + 1}`}`],
     resources: [],
     order: i,
   }));
@@ -746,7 +781,7 @@ const fallbackCourseDraft = (payload) => {
   return {
     title,
     description: payload.description
-      || `Professional training course: ${title}. Designed for ${payload.targetAudience || 'caregivers'}.`,
+      || (blankManual ? '' : `Professional training course: ${title}. Designed for ${payload.targetAudience || 'caregivers'}.`),
     category: payload.category || 'Caregiver Training',
     level: payload.level || 'Beginner',
     targetAudience: payload.targetAudience || 'Caregiver',
@@ -755,7 +790,7 @@ const fallbackCourseDraft = (payload) => {
     assessmentRequired: payload.assessmentRequired !== false,
     passScore: 80,
     additionalInstructions: payload.additionalInstructions || '',
-    learningObjectives: [
+    learningObjectives: blankManual ? [] : [
       `Understand core concepts of ${title}`,
       'Apply safe practices during client care',
       'Document and report issues correctly',
@@ -856,7 +891,7 @@ Keep content practical, professional, and suitable for home care agencies.`,
         title: String(lesson.title || `Lesson ${i + 1}`).slice(0, 160),
         description: String(lesson.description || '').slice(0, 500),
         durationMinutes: Number(lesson.durationMinutes) || base.lessons[i]?.durationMinutes || 10,
-        contentHtml: String(lesson.contentHtml || `<p>${lesson.description || ''}</p>`).slice(0, 8000),
+        contentHtml: String(lesson.contentHtml || `<p>${lesson.description || ''}</p>`).slice(0, 100000),
         videoUrl: '',
         coverImageUrl: '',
         keyTopics: Array.isArray(lesson.keyTopics)
@@ -893,7 +928,7 @@ const listCourses = async (req, query = {}) => {
   if (query.search) {
     filter.title = { $regex: String(query.search).trim(), $options: 'i' };
   }
-  const rows = await Model.LmsCourseModel.find(filter).sort({ updatedAt: -1 }).lean();
+  const rows = await Model.LmsCourseModel.find(filter).sort({ createdAt: -1, _id: -1 }).lean();
   return rows.map((row) => formatCourse(row, agency));
 };
 
@@ -953,7 +988,7 @@ const updateCourse = async (req, courseId, payload = {}) => {
       title: String(lesson.title || `Lesson ${index + 1}`).slice(0, 160),
       description: String(lesson.description || '').slice(0, 8000),
       durationMinutes: Math.max(1, Number(lesson.durationMinutes) || 10),
-      contentHtml: String(lesson.contentHtml || ''),
+      contentHtml: String(lesson.contentHtml || '').slice(0, 100000),
       videoUrl: String(lesson.videoUrl || ''),
       coverImageUrl: String(lesson.coverImageUrl || ''),
       keyTopics: Array.isArray(lesson.keyTopics)
@@ -986,8 +1021,10 @@ const updateCourse = async (req, courseId, payload = {}) => {
 
   if (payload.lessons !== undefined) {
     const normalizedLessons = normalizeLessons(payload.lessons);
-    // Full video check only on publish — drafts can be saved lesson-by-lesson.
-    if (payload.status === 'Published' || course.status === 'Published') {
+    // Only enforce video/reading completeness when the course will remain/become Published.
+    // Allows unpublishing Published → Draft even if some lessons are still incomplete.
+    const nextStatus = payload.status !== undefined ? payload.status : course.status;
+    if (nextStatus === 'Published') {
       assertLessonsHaveVideo(normalizedLessons);
     }
     course.lessons = normalizedLessons;
@@ -1113,10 +1150,11 @@ const resourceTypeFromName = (filename = '') => {
   return 'other';
 };
 
+/** Every lesson needs either a video URL or reading content with ≥500 words. */
 const assertLessonsHaveVideo = (lessons = []) => {
   const missing = (Array.isArray(lessons) ? lessons : [])
     .map((lesson, index) => ({ lesson, index }))
-    .filter(({ lesson }) => !String(lesson?.videoUrl || '').trim());
+    .filter(({ lesson }) => !lessonHasRequiredMaterial(lesson));
   if (!missing.length) return;
   const labels = missing
     .slice(0, 3)
@@ -1124,8 +1162,8 @@ const assertLessonsHaveVideo = (lessons = []) => {
     .join(', ');
   const err = new Error(
     missing.length === 1
-      ? `Add a video URL for "${labels}" before saving`
-      : `Add a video URL for every lesson before saving (missing: ${labels}${missing.length > 3 ? '…' : ''})`,
+      ? `Add a video URL or at least ${MIN_READING_WORDS} words of reading content for "${labels}"`
+      : `Every lesson needs a video or ${MIN_READING_WORDS}+ words of reading content (missing: ${labels}${missing.length > 3 ? '…' : ''})`,
   );
   err.statusCode = 400;
   throw err;
