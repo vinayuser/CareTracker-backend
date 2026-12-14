@@ -12,7 +12,9 @@ const NotificationService = require('../common/notification.service');
 const CLIENT_PAYLOAD_FIELDS = [
   'intakeDate', 'intakeId',
   'firstName', 'lastName', 'preferredName', 'dateOfBirth', 'gender', 'maritalStatus', 'ssnLast4',
-  'streetAddress', 'aptSuite', 'city', 'state', 'zipCode', 'country', 'phone', 'phoneHome', 'email',
+  'streetAddress', 'aptSuite', 'city', 'state', 'zipCode', 'country',
+  'homeLat', 'homeLng', 'geofenceRadiusMeters',
+  'phone', 'phoneHome', 'email',
   'preferredLanguage', 'ethnicity', 'race',
   'emergencyContactName', 'emergencyContactRelationship', 'emergencyContactPhone',
   'alternateContactName', 'alternateContactRelationship', 'alternateContactPhone',

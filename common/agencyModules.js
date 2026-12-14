@@ -2,6 +2,7 @@
 const OWNER_ONLY_MODULES = [
   'AGENCY_HR_STAFF',
   'AGENCY_SETTINGS',
+  'AGENCY_LMS_PAYMENTS',
 ];
 
 const MODULE_GROUPS = [
@@ -92,6 +93,7 @@ const MODULE_LABELS = {
   AGENCY_LMS_COURSES: 'LMS Courses',
   AGENCY_LMS_BUILDER: 'AI Course Builder',
   AGENCY_LMS_BRANDING: 'Certificate branding',
+  AGENCY_LMS_PAYMENTS: 'LMS Payments',
 };
 
 const HR_ASSIGNABLE_MODULES = [...new Set(MODULE_GROUPS.flatMap((group) => group.keys))];

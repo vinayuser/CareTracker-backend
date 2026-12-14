@@ -7,6 +7,7 @@ const {
   isConfigured: isStripeConfigured,
   dollarsToCents,
 } = require('../common/stripe.service');
+const AgencyStripeConnectService = require('./agencyStripeConnect.service');
 
 const getAgencyAccount = (req) => req.agency_owner || req.hr || req.caregiver;
 
@@ -485,6 +486,71 @@ const emitLmsLessonCompletedNotification = ({
         lessonTitle,
       },
     }, { moduleKey: 'AGENCY_LMS_COURSES' });
+  });
+};
+
+const emitLmsCertificateRequestedNotification = ({
+  agencyId,
+  course,
+  caregiverId,
+  caregiverName = '',
+  certificateId,
+}) => {
+  const courseTitle = course?.title || 'Training course';
+  const courseId = String(course?._id || course?.id || '');
+  NotificationService.emit(async () => {
+    await NotificationService.notifyAgency(agencyId, {
+      type: NotificationService.TYPES.LMS_CERTIFICATE_REQUESTED,
+      category: 'system',
+      tone: 'warning',
+      title: 'Certificate request',
+      body: `${caregiverName || 'A caregiver'} requested a certificate for "${courseTitle}".`,
+      actionUrl: `/agency/lms/courses/${courseId}/enrollments`,
+      actionLabel: 'Review request',
+      entityType: 'lms_certificate',
+      entityId: certificateId ? String(certificateId) : courseId,
+      metadata: {
+        courseId,
+        courseTitle,
+        caregiverId: String(caregiverId || ''),
+        certificateId: certificateId ? String(certificateId) : '',
+      },
+    }, { moduleKey: 'AGENCY_LMS_COURSES' });
+  });
+};
+
+const emitLmsCertificateIssuedNotification = ({
+  agencyId,
+  course,
+  caregiverId,
+  certificateId,
+  certificateCode = '',
+  reissued = false,
+}) => {
+  const courseTitle = course?.title || 'Training course';
+  const courseId = String(course?._id || course?.id || '');
+  if (!caregiverId) return;
+  NotificationService.emit(async () => {
+    await NotificationService.notifyAccount(caregiverId, {
+      type: NotificationService.TYPES.LMS_CERTIFICATE_ISSUED,
+      category: 'system',
+      tone: 'success',
+      title: reissued ? 'Certificate reissued' : 'Certificate issued',
+      body: reissued
+        ? `Your certificate for "${courseTitle}" was updated by your agency.`
+        : `Your certificate for "${courseTitle}" has been issued.`,
+      actionUrl: '/caregiver/training?tab=certificates',
+      actionLabel: 'View certificates',
+      entityType: 'lms_certificate',
+      entityId: certificateId ? String(certificateId) : courseId,
+      metadata: {
+        agencyId: String(agencyId || ''),
+        courseId,
+        courseTitle,
+        certificateId: certificateId ? String(certificateId) : '',
+        certificateCode,
+      },
+    });
   });
 };
 
@@ -1845,6 +1911,17 @@ const signCertificate = async (req, courseId, payload = {}) => {
   cert.issuedAt = cert.issuedAt || new Date();
   cert.status = 'Issued';
   await cert.save();
+
+  const caregiverId = enrollment.accountId?._id || enrollment.accountId;
+  emitLmsCertificateIssuedNotification({
+    agencyId,
+    course,
+    caregiverId,
+    certificateId: cert._id,
+    certificateCode: cert.certificateCode || '',
+    reissued: alreadyIssued && allowReissue,
+  });
+
   return formatCertificate(cert);
 };
 
@@ -1938,6 +2015,16 @@ const applyForCertificate = async (req, courseId) => {
     account,
     accountId,
   });
+
+  if (cert) {
+    emitLmsCertificateRequestedNotification({
+      agencyId,
+      course,
+      caregiverId: accountId,
+      caregiverName: account?.fullName || '',
+      certificateId: cert._id,
+    });
+  }
 
   return {
     ...formatCertificate(cert),
@@ -2294,8 +2381,56 @@ const createCoursePaymentIntent = async (req, courseId) => {
     throw err;
   }
 
+  // Direct charge on the agency Express account — Caretraqer takes $0 application fee.
+  const payoutAccount = await AgencyStripeConnectService.requireLmsPayoutAccount(agencyId);
   const amountCents = dollarsToCents(course.pricing.amount);
   const stripe = getStripe();
+  const connectOpts = { stripeAccount: payoutAccount.accountId };
+
+  // Reuse an existing intent when possible (avoids double-charge after a failed confirm).
+  if (enrollment.paymentIntentId) {
+    try {
+      const existing = await stripe.paymentIntents.retrieve(
+        enrollment.paymentIntentId,
+        {},
+        connectOpts,
+      );
+      if (existing.status === 'succeeded') {
+        enrollment.paymentStatus = 'Paid';
+        enrollment.accessType = 'Paid';
+        enrollment.amountPaid = (Number(existing.amount) || 0) / 100;
+        enrollment.currency = existing.currency || enrollment.currency || 'usd';
+        enrollment.paidAt = new Date();
+        await enrollment.save();
+        return {
+          alreadyPaid: true,
+          clientSecret: null,
+          paymentIntentId: existing.id,
+          amount: course.pricing.amount,
+          currency: course.pricing.currency || 'usd',
+          courseTitle: course.title,
+          stripeAccountId: payoutAccount.accountId,
+        };
+      }
+      if (
+        ['requires_payment_method', 'requires_confirmation', 'requires_action'].includes(existing.status)
+        && Number(existing.amount) === amountCents
+      ) {
+        return {
+          alreadyPaid: false,
+          clientSecret: existing.client_secret,
+          paymentIntentId: existing.id,
+          amount: course.pricing.amount,
+          currency: course.pricing.currency || 'usd',
+          courseTitle: course.title,
+          stripeAccountId: payoutAccount.accountId,
+        };
+      }
+    } catch {
+      // Intent missing or on wrong account — create a fresh one below.
+    }
+  }
+
   const intent = await stripe.paymentIntents.create({
     amount: amountCents,
     currency: String(course.pricing.currency || 'usd').toLowerCase(),
@@ -2306,9 +2441,10 @@ const createCoursePaymentIntent = async (req, courseId) => {
       courseId: String(courseId),
       enrollmentId: String(enrollment._id),
       accountId: String(accountId),
+      stripeConnectAccountId: payoutAccount.accountId,
     },
     description: `LMS course: ${course.title}`,
-  });
+  }, connectOpts);
 
   enrollment.paymentIntentId = intent.id;
   enrollment.currency = course.pricing.currency || 'usd';
@@ -2321,6 +2457,7 @@ const createCoursePaymentIntent = async (req, courseId) => {
     amount: course.pricing.amount,
     currency: course.pricing.currency || 'usd',
     courseTitle: course.title,
+    stripeAccountId: payoutAccount.accountId,
   };
 };
 
@@ -2348,8 +2485,14 @@ const confirmCoursePayment = async (req, courseId, payload = {}) => {
     throw err;
   }
 
+  const payoutAccount = await AgencyStripeConnectService.requireLmsPayoutAccount(agencyId);
   const stripe = getStripe();
-  const intent = await stripe.paymentIntents.retrieve(paymentIntentId);
+  // stripe-node v23+: retrieve(id, params, options) — stripeAccount belongs in options only
+  const intent = await stripe.paymentIntents.retrieve(
+    paymentIntentId,
+    {},
+    { stripeAccount: payoutAccount.accountId },
+  );
   if (intent.status !== 'succeeded') {
     const err = new Error(`Payment incomplete (status: ${intent.status})`);
     err.statusCode = 400;
@@ -2358,6 +2501,14 @@ const confirmCoursePayment = async (req, courseId, payload = {}) => {
   if (String(intent.metadata?.enrollmentId || '') !== String(enrollment._id)
     && String(intent.metadata?.accountId || '') !== String(accountId)) {
     const err = new Error('Payment does not match this enrollment');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (
+    intent.metadata?.stripeConnectAccountId
+    && String(intent.metadata.stripeConnectAccountId) !== String(payoutAccount.accountId)
+  ) {
+    const err = new Error('Payment does not match this agency Stripe account');
     err.statusCode = 400;
     throw err;
   }
@@ -2774,6 +2925,134 @@ const submitAssessment = async (req, courseId, payload = {}) => {
   };
 };
 
+/** Agency owner: LMS course payment ledger (Stripe Connect direct charges). */
+const listLmsPayments = async (req, query = {}) => {
+  if (!req.agency_owner) {
+    const err = new Error('Only the agency owner can view LMS payments');
+    err.statusCode = 403;
+    throw err;
+  }
+  const agencyId = getAgencyId(req);
+  await requireLmsEnabled(agencyId);
+
+  const status = String(query.status || '').trim();
+  const search = String(query.search || '').trim();
+  const page = Math.max(1, Number(query.page) || 1);
+  const limit = Math.min(50, Math.max(1, Number(query.limit) || 10));
+
+  const baseFilter = { agencyId };
+  if (status === 'Paid' || status === 'Waived') {
+    baseFilter.paymentStatus = status;
+  } else if (status === 'Pending') {
+    baseFilter.paymentStatus = 'Pending';
+    baseFilter.accessType = 'Paid';
+  } else {
+    baseFilter.$or = [
+      { paymentStatus: 'Paid' },
+      { paymentStatus: 'Waived' },
+      { paymentStatus: 'Pending', accessType: 'Paid' },
+    ];
+  }
+
+  // Stats across all LMS payment rows (not just current page/filter status).
+  const statsRows = await Model.LmsEnrollmentModel.find({
+    agencyId,
+    $or: [
+      { paymentStatus: 'Paid' },
+      { paymentStatus: 'Waived' },
+      { paymentStatus: 'Pending', accessType: 'Paid' },
+    ],
+  }).select('paymentStatus amountPaid currency').lean();
+
+  const paidRows = statsRows.filter((r) => r.paymentStatus === 'Paid');
+  const pendingRows = statsRows.filter((r) => r.paymentStatus === 'Pending');
+  const waivedRows = statsRows.filter((r) => r.paymentStatus === 'Waived');
+  const paidAmount = paidRows.reduce((sum, r) => sum + (Number(r.amountPaid) || 0), 0);
+  const pendingAmount = 0;
+
+  let rows = await Model.LmsEnrollmentModel.find(baseFilter)
+    .sort({ paidAt: -1, updatedAt: -1 })
+    .populate('accountId', 'fullName userId employeeId email')
+    .populate('courseId', 'title')
+    .lean();
+
+  if (search) {
+    const needle = search.toLowerCase();
+    rows = rows.filter((row) => {
+      const caregiver = row.accountId || {};
+      const course = row.courseId || {};
+      const hay = [
+        row.paymentIntentId,
+        row._id,
+        caregiver.fullName,
+        caregiver.userId,
+        caregiver.email,
+        caregiver.employeeId,
+        course.title,
+      ].map((v) => String(v || '').toLowerCase()).join(' ');
+      return hay.includes(needle);
+    });
+  }
+
+  const total = rows.length;
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const pageIndex = Math.min(page, totalPages);
+  const pageRows = rows.slice((pageIndex - 1) * limit, pageIndex * limit);
+
+  const items = pageRows.map((row) => {
+    const caregiver = row.accountId || {};
+    const course = row.courseId || {};
+    const code = row.paymentIntentId
+      ? `LMS-${String(row.paymentIntentId).replace(/^pi_/, '').slice(0, 8).toUpperCase()}`
+      : `LMS-${String(row._id).slice(-8).toUpperCase()}`;
+    return {
+      id: String(row._id),
+      invoiceCode: code,
+      enrollmentId: String(row._id),
+      courseId: course?._id ? String(course._id) : String(row.courseId || ''),
+      courseTitle: course.title || 'Course',
+      caregiverId: caregiver?._id ? String(caregiver._id) : String(row.accountId || ''),
+      caregiverName: caregiver.fullName || caregiver.userId || 'Caregiver',
+      caregiverEmail: caregiver.email || caregiver.userId || '',
+      employeeId: caregiver.employeeId || '',
+      paymentStatus: row.paymentStatus || 'Pending',
+      status: row.paymentStatus || 'Pending',
+      accessType: row.accessType || '',
+      amountPaid: Number(row.amountPaid) || 0,
+      total: Number(row.amountPaid) || 0,
+      currency: String(row.currency || 'usd').toLowerCase(),
+      paymentIntentId: row.paymentIntentId || '',
+      paidAt: row.paidAt || null,
+      invoiceDate: row.paidAt || row.createdAt || null,
+      enrolledAt: row.createdAt || null,
+    };
+  });
+
+  let stripeConnect = null;
+  try {
+    stripeConnect = await AgencyStripeConnectService.getStatus(req);
+  } catch {
+    stripeConnect = null;
+  }
+
+  return {
+    stats: {
+      paidCount: paidRows.length,
+      pendingCount: pendingRows.length,
+      waivedCount: waivedRows.length,
+      paidAmount,
+      pendingAmount,
+      totalCount: statsRows.length,
+    },
+    stripeConnect,
+    items,
+    page: pageIndex,
+    limit,
+    total,
+    totalPages,
+  };
+};
+
 module.exports = {
   getAgencyId,
   requireLmsEnabled,
@@ -2784,6 +3063,7 @@ module.exports = {
   publishCourse,
   removeCourse,
   listEnrollments,
+  listLmsPayments,
   enrollCaregivers,
   signCertificate,
   uploadLessonCover,

@@ -746,8 +746,8 @@ const createOneSchedule = async (req, {
         status: payload.status || 'Active',
         notes: payload.notes || '',
         address: payload.address || formatAddress(client),
-        addressLat: client.homeLat ?? null,
-        addressLng: client.homeLng ?? null,
+        addressLat: payload.address_lat != null ? Number(payload.address_lat) : (client.homeLat ?? null),
+        addressLng: payload.address_lng != null ? Number(payload.address_lng) : (client.homeLng ?? null),
         createdByAccountId: getAccountId(req),
       });
 
@@ -901,8 +901,8 @@ const createSchedule = async (req, payload) => {
     status: payload.status || 'Active',
     notes: payload.notes || '',
     address,
-    addressLat: client.homeLat ?? null,
-    addressLng: client.homeLng ?? null,
+    addressLat: payload.address_lat != null ? Number(payload.address_lat) : (client.homeLat ?? null),
+    addressLng: payload.address_lng != null ? Number(payload.address_lng) : (client.homeLng ?? null),
     createdByAccountId: accountId,
   }));
 
@@ -1090,6 +1090,16 @@ const updateSchedule = async (req, id, payload) => {
   if (payload.service_area !== undefined) schedule.serviceArea = payload.service_area || '';
   if (payload.notes !== undefined) schedule.notes = payload.notes || '';
   if (payload.address !== undefined) schedule.address = payload.address || '';
+  if (payload.address_lat !== undefined) {
+    schedule.addressLat = payload.address_lat == null || payload.address_lat === ''
+      ? null
+      : Number(payload.address_lat);
+  }
+  if (payload.address_lng !== undefined) {
+    schedule.addressLng = payload.address_lng == null || payload.address_lng === ''
+      ? null
+      : Number(payload.address_lng);
+  }
   if (payload.status && SCHEDULE_STATUSES.includes(payload.status)) {
     schedule.status = payload.status;
   }
@@ -1852,11 +1862,15 @@ const checkInVisit = async (req, visitId, payload = {}) => {
   const settings = await getOrCreateEvvSettings(agencyId);
   const lat = payload.lat != null ? Number(payload.lat) : null;
   const lng = payload.lng != null ? Number(payload.lng) : null;
-  if (!visit.addressLat || !visit.addressLng) {
-    const client = await Model.ClientModel.findById(visit.clientId).select('homeLat homeLng');
-    if (client?.homeLat != null && client?.homeLng != null) {
+  let clientGeofenceRadius = null;
+  if (visit.clientId) {
+    const client = await Model.ClientModel.findById(visit.clientId).select('homeLat homeLng geofenceRadiusMeters');
+    if ((!visit.addressLat || !visit.addressLng) && client?.homeLat != null && client?.homeLng != null) {
       visit.addressLat = client.homeLat;
       visit.addressLng = client.homeLng;
+    }
+    if (client?.geofenceRadiusMeters != null) {
+      clientGeofenceRadius = Number(client.geofenceRadiusMeters);
     }
   }
   visit.geoWarning = '';
@@ -1868,7 +1882,9 @@ const checkInVisit = async (req, visitId, payload = {}) => {
     && visit.addressLat != null && visit.addressLng != null
   ) {
     const distance = haversineMeters(lat, lng, visit.addressLat, visit.addressLng);
-    const radius = Number(settings.geoRadiusMeters) || 500;
+    const radius = (Number.isFinite(clientGeofenceRadius) && clientGeofenceRadius >= 50)
+      ? clientGeofenceRadius
+      : (Number(settings.geoRadiusMeters) || 500);
     visit.geoDistanceMeters = Math.round(distance);
     visit.geoWithinFence = distance <= radius;
     if (!visit.geoWithinFence) {

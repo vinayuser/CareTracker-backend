@@ -440,11 +440,16 @@ router.post('/agency/marketing/campaigns/send', Auth.authenticate('agency_owner'
 router.get('/agency/settings', Auth.authenticate('agency_owner'), Controller.AgencySettingsController.get);
 router.put('/agency/settings', Auth.authenticate('agency_owner'), Controller.AgencySettingsController.update);
 
+router.get('/agency/stripe-connect/status', Auth.authenticate('agency_owner'), Controller.AgencyStripeConnectController.getStatus);
+router.post('/agency/stripe-connect/onboard', Auth.authenticate('agency_owner'), Controller.AgencyStripeConnectController.createOnboardingLink);
+router.post('/agency/stripe-connect/disconnect', Auth.authenticate('agency_owner'), Controller.AgencyStripeConnectController.disconnect);
+
 router.get('/agency/subscription', Auth.authenticate('agency_owner'), Controller.AgencySubscriptionController.get);
 router.post('/agency/subscription/payment/intent', Auth.authenticate('agency_owner'), Controller.AgencySubscriptionController.createPaymentIntent);
 router.post('/agency/subscription/payment/confirm', Auth.authenticate('agency_owner'), Controller.AgencySubscriptionController.confirm);
 
 /** Caretraqer LMS — agency-owned courses (gated by Agency.lmsEnabled) */
+router.get('/agency/lms/payments', Auth.authenticate('agency_owner'), Controller.LmsController.listLmsPayments);
 router.get('/agency/lms/courses', Auth.authenticate('agency_owner', 'hr'), Controller.LmsController.listCourses);
 router.post('/agency/lms/courses', Auth.authenticate('agency_owner', 'hr'), Controller.LmsController.createCourse);
 router.get('/agency/lms/courses/:id', Auth.authenticate('agency_owner', 'hr'), Controller.LmsController.getCourse);

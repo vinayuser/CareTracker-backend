@@ -27,6 +27,8 @@ const ClientSchema = new mongoose.Schema(
     /** Optional home GPS for EVV geofence */
     homeLat: { type: Number, default: null },
     homeLng: { type: Number, default: null },
+    /** Per-client geofence radius in meters (falls back to agency EVV setting when null). */
+    geofenceRadiusMeters: { type: Number, default: null, min: 50, max: 5000 },
     phone: { type: String, default: '' },
     phoneHome: { type: String, default: '' },
     email: { type: String, default: '', lowercase: true },

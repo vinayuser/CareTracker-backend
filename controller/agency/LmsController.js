@@ -54,6 +54,15 @@ module.exports.removeCourse = async (req, res, next) => {
   }
 };
 
+module.exports.listLmsPayments = async (req, res, next) => {
+  try {
+    const data = await LmsService.listLmsPayments(req, req.query);
+    return res.success('LMS payments loaded', data);
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports.listEnrollments = async (req, res, next) => {
   try {
     const data = await LmsService.listEnrollments(req, req.params.id, req.query);

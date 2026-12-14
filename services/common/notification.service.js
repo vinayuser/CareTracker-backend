@@ -39,6 +39,8 @@ const TYPES = {
   LMS_COURSE_ENROLLED: 'lms.course.enrolled',
   LMS_LESSON_COMPLETED: 'lms.lesson.completed',
   LMS_ASSESSMENT_SUBMITTED: 'lms.assessment.submitted',
+  LMS_CERTIFICATE_REQUESTED: 'lms.certificate.requested',
+  LMS_CERTIFICATE_ISSUED: 'lms.certificate.issued',
 };
 
 const toOid = (value) => {

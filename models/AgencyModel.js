@@ -66,6 +66,18 @@ const AgencySchema = new mongoose.Schema(
     logoPath: { type: String, default: '' },
     /** Platform admin entitlement — when true, agency can use Caretraqer LMS. */
     lmsEnabled: { type: Boolean, default: false },
+    /**
+     * Stripe Connect (Express) — LMS course payments go directly to this account.
+     * Caretraqer does not take an application fee on LMS charges.
+     */
+    stripeConnect: {
+      accountId: { type: String, default: '' },
+      detailsSubmitted: { type: Boolean, default: false },
+      chargesEnabled: { type: Boolean, default: false },
+      payoutsEnabled: { type: Boolean, default: false },
+      connectedAt: { type: Date, default: null },
+      disconnectedAt: { type: Date, default: null },
+    },
     /** Shared LMS certificate branding (logo + watermark) reused across all courses. */
     lmsBranding: {
       logoPath: { type: String, default: '' },
