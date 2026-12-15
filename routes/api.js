@@ -465,6 +465,11 @@ router.post(
   Controller.LmsController.generateAssessmentQuestions,
 );
 router.post(
+  '/agency/lms/courses/:id/generate-lesson-content',
+  Auth.authenticate('agency_owner', 'hr'),
+  Controller.LmsController.generateLessonContent,
+);
+router.post(
   '/agency/lms/courses/:id/lesson-cover',
   Auth.authenticate('agency_owner', 'hr'),
   require('../middleware/lmsCertificateUpload').uploadLessonCover,

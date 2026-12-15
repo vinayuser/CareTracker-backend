@@ -12,7 +12,7 @@ module.exports.list = async (req, res, next) => {
 
 module.exports.unreadCount = async (req, res, next) => {
   try {
-    const data = await NotificationService.unreadCountForRequest(req);
+    const data = await NotificationService.unreadCountForRequest(req, req.query);
     return res.success(constants.MESSAGE.SUCCESS, data);
   } catch (error) {
     next(error);
@@ -30,7 +30,7 @@ module.exports.markRead = async (req, res, next) => {
 
 module.exports.markAllRead = async (req, res, next) => {
   try {
-    const data = await NotificationService.markAllRead(req);
+    const data = await NotificationService.markAllRead(req, req.query);
     return res.success(constants.MESSAGE.RECORD_UPDATED, data);
   } catch (error) {
     next(error);

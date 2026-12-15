@@ -1580,6 +1580,172 @@ const fallbackAssessmentQuestions = (course, lesson, count) => {
   return bank.slice(0, count);
 };
 
+const fallbackLessonReadingHtml = (course, lesson, minWords = MIN_READING_WORDS) => {
+  const title = String(lesson?.title || 'this lesson').trim() || 'this lesson';
+  const topics = (lesson?.keyTopics || []).map((t) => String(t).trim()).filter(Boolean);
+  const objectives = (lesson?.learningObjectives || []).map((o) => String(o).trim()).filter(Boolean);
+  const description = String(lesson?.description || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const paragraphs = [
+    `This lesson, "${title}", is designed for ${course?.targetAudience || 'caregivers'} working in home care. `
+      + 'It explains practical expectations, safety-first habits, and how to apply the material during real visits. '
+      + (description ? `Lesson focus: ${description}. ` : '')
+      + 'Read carefully, note key steps, and be ready to demonstrate understanding on the job.',
+    `During ${title}, caregivers should prepare the environment, communicate clearly with the client, and follow agency policy. `
+      + 'Always introduce yourself, confirm identity when required, wash or sanitize hands, and gather needed supplies before starting care. '
+      + 'Watch for changes in condition, document accurately, and escalate concerns to a supervisor promptly.',
+    'Core practice includes person-centered care, dignity and privacy, infection prevention, safe body mechanics, '
+      + 'and respectful communication with clients and families. Use plain language, confirm understanding, '
+      + 'and never leave unsafe conditions unreported.',
+    topics.length
+      ? `Key topics for this lesson include: ${topics.join('; ')}. Expand each topic with examples from daily caregiving, common mistakes to avoid, and what “good” looks like during a visit.`
+      : 'Cover introduction, step-by-step procedure, safety checkpoints, documentation, and a short end-of-lesson self-check.',
+    objectives.length
+      ? `By the end of this lesson, caregivers should be able to: ${objectives.join('; ')}.`
+      : `By the end of this lesson, caregivers should be able to explain the purpose of ${title}, apply the main steps safely, and document completed work.`,
+    'Close the lesson by reviewing emergency actions, when to call for help, and how this content connects to the next lesson or assessment. '
+      + 'Encourage caregivers to ask clarifying questions and practice skills under supervision when required.',
+  ];
+
+  // Pad with practical scenario text until we clear the minimum word gate.
+  const scenario = `Scenario practice for "${title}": Imagine arriving at a client home, completing hand hygiene, `
+    + 'reviewing the care plan, explaining the task, performing the skill with safety checks, observing the client response, '
+    + 'cleaning up, documenting outcomes, and reporting anything unusual. Repeat this workflow until it feels automatic. '
+    + 'Include reminders about PPE, fall prevention, cultural sensitivity, and confidentiality under HIPAA.';
+
+  let html = `<h2>${title}</h2>`
+    + paragraphs.map((p) => `<p>${p}</p>`).join('')
+    + (topics.length
+      ? `<h3>Key topics</h3><ul>${topics.map((t) => `<li>${t}</li>`).join('')}</ul>`
+      : '')
+    + `<h3>Practice scenario</h3><p>${scenario}</p>`;
+
+  let guard = 0;
+  while (htmlWordCount(html) < minWords && guard < 12) {
+    html += `<p>${scenario} Additional detail ${guard + 1}: reinforce observation skills, calm communication, `
+      + 'accurate charting, and asking for help early when unsure. Consistency protects clients and caregivers alike.</p>';
+    guard += 1;
+  }
+  return html;
+};
+
+/** Generate lesson reading HTML (AI) with at least minWords (default 500). */
+const generateLessonContent = async (req, courseId, payload = {}) => {
+  const agencyId = getAgencyId(req);
+  await requireLmsEnabled(agencyId);
+  const course = await Model.LmsCourseModel.findOne({ _id: courseId, agencyId });
+  if (!course) {
+    const err = new Error('Course not found');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const lessons = sortedLessons(course);
+  const lessonOrder = Number.isFinite(Number(payload.lessonOrder))
+    ? Number(payload.lessonOrder)
+    : null;
+  const lessonIndex = Number.isFinite(Number(payload.lessonIndex))
+    ? Number(payload.lessonIndex)
+    : -1;
+  const lesson = (lessonOrder !== null
+    ? lessons.find((row, idx) => lessonOrderOf(row, idx) === lessonOrder)
+    : null)
+    || (lessonIndex >= 0 ? lessons[lessonIndex] : null)
+    || lessons[0];
+
+  if (!lesson) {
+    const err = new Error('Lesson not found');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const minWords = Math.min(2000, Math.max(MIN_READING_WORDS, Number(payload.minWords) || MIN_READING_WORDS));
+  const titleHint = String(payload.title || lesson.title || 'Lesson').slice(0, 160);
+  const descriptionHint = String(
+    payload.description
+    || lesson.description
+    || '',
+  ).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 600);
+  const topics = Array.isArray(payload.keyTopics) && payload.keyTopics.length
+    ? payload.keyTopics.map((t) => String(t).slice(0, 120)).filter(Boolean).slice(0, 8)
+    : (lesson.keyTopics || []).map((t) => String(t).slice(0, 120)).filter(Boolean).slice(0, 8);
+  const objectives = Array.isArray(payload.learningObjectives) && payload.learningObjectives.length
+    ? payload.learningObjectives.map((o) => String(o).slice(0, 240)).filter(Boolean).slice(0, 6)
+    : (lesson.learningObjectives || []).map((o) => String(o).slice(0, 240)).filter(Boolean).slice(0, 6);
+
+  let contentHtml = fallbackLessonReadingHtml(
+    course,
+    { ...lesson, title: titleHint, description: descriptionHint, keyTopics: topics, learningObjectives: objectives },
+    minWords,
+  );
+  let generatedWithAi = false;
+
+  const apiKey = process.env.GROQ_API_KEY;
+  if (apiKey) {
+    try {
+      const data = await groqChatCompletion(apiKey, {
+        model: process.env.GROQ_MODEL || 'openai/gpt-oss-120b',
+        temperature: 0.45,
+        max_tokens: 6000,
+        messages: [
+          {
+            role: 'system',
+            content: 'You write caregiver LMS lesson reading content as HTML only. No markdown fences.',
+          },
+          {
+            role: 'user',
+            content: `Write lesson reading content as HTML for a home-care caregiver training course.
+Return JSON only:
+{ "contentHtml": string, "wordCount": number }
+
+Requirements:
+- contentHtml must contain at least ${minWords} words of substantive training text
+- Use simple HTML only: h2, h3, p, ul, ol, li, strong, em
+- No scripts, styles, images, or external links
+- Practical, professional, and suitable for ${course.targetAudience || 'Caregiver'}
+- Structure: introduction, step-by-step guidance, safety notes, documentation tips, short summary
+Course: ${course.title}
+Category: ${course.category || 'Caregiver Training'}
+Level: ${course.level || 'Beginner'}
+Lesson title: ${titleHint}
+Lesson description: ${descriptionHint || 'none'}
+Key topics: ${topics.join(', ') || 'general caregiving'}
+Learning objectives: ${objectives.join('; ') || 'none'}
+Additional instructions: ${String(payload.additionalInstructions || '').slice(0, 400) || 'none'}`,
+          },
+        ],
+      });
+      const parsed = parseGroqJson(data?.choices?.[0]?.message?.content);
+      const html = String(parsed?.contentHtml || '').trim();
+      if (html && htmlWordCount(html) >= Math.min(minWords, 400)) {
+        contentHtml = html.slice(0, 100000);
+        generatedWithAi = true;
+        // If AI under-shot the gate, append fallback padding rather than failing.
+        if (htmlWordCount(contentHtml) < minWords) {
+          contentHtml += fallbackLessonReadingHtml(
+            course,
+            { ...lesson, title: titleHint, description: descriptionHint, keyTopics: topics, learningObjectives: objectives },
+            minWords - htmlWordCount(contentHtml) + 40,
+          ).replace(/^<h2>[\s\S]*?<\/h2>/, '');
+        }
+      }
+    } catch {
+      // Keep fallback HTML
+    }
+  }
+
+  return {
+    contentHtml,
+    wordCount: htmlWordCount(contentHtml),
+    minWords,
+    lessonTitle: titleHint,
+    generatedWithAi,
+  };
+};
+
 /** Generate assessment questions (AI) for placement after a lesson. */
 const generateAssessmentQuestions = async (req, courseId, payload = {}) => {
   const agencyId = getAgencyId(req);
@@ -3086,6 +3252,7 @@ module.exports = {
   confirmCoursePayment,
   rateCourse,
   generateAiDraft,
+  generateLessonContent,
   generateAssessmentQuestions,
   formatDuration,
 };

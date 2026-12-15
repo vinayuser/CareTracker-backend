@@ -43,6 +43,28 @@ const TYPES = {
   LMS_CERTIFICATE_ISSUED: 'lms.certificate.issued',
 };
 
+const LMS_TYPE_VALUES = Object.values(TYPES).filter((t) => String(t).startsWith('lms.'));
+
+const isTruthyQuery = (value) => {
+  const raw = String(value ?? '').trim().toLowerCase();
+  return raw === '1' || raw === 'true' || raw === 'yes';
+};
+
+/** Mobile app can send ?excludeLms=true to omit LMS training notifications. */
+const wantsExcludeLms = (query = {}) => (
+  isTruthyQuery(query.excludeLms)
+  || String(query.exclude || '').trim().toLowerCase() === 'lms'
+  || isTruthyQuery(query.mobile)
+);
+
+const applyLmsExclusion = (filter, query = {}) => {
+  if (!wantsExcludeLms(query)) return filter;
+  return {
+    ...filter,
+    type: { ...(filter.type || {}), $nin: LMS_TYPE_VALUES },
+  };
+};
+
 const toOid = (value) => {
   if (!value) return null;
   if (value instanceof mongoose.Types.ObjectId) return value;
@@ -186,21 +208,24 @@ const listForRequest = async (req, query = {}) => {
   const page = Math.max(1, Number(query.page) || 1);
   const limit = Math.min(50, Math.max(1, Number(query.limit) || 20));
   const skip = (page - 1) * limit;
-  const filter = {
+  let filter = {
     recipientType: recipient.recipientType,
     recipientId: toOid(recipient.recipientId),
   };
   if (query.unreadOnly === 'true' || query.unreadOnly === true) {
     filter.readAt = null;
   }
+  filter = applyLmsExclusion(filter, query);
+
+  const unreadFilter = applyLmsExclusion({
+    recipientType: recipient.recipientType,
+    recipientId: toOid(recipient.recipientId),
+    readAt: null,
+  }, query);
 
   const [total, unreadCount, rows] = await Promise.all([
     Model.NotificationModel.countDocuments(filter),
-    Model.NotificationModel.countDocuments({
-      recipientType: recipient.recipientType,
-      recipientId: toOid(recipient.recipientId),
-      readAt: null,
-    }),
+    Model.NotificationModel.countDocuments(unreadFilter),
     Model.NotificationModel.find(filter)
       .sort({ createdAt: -1 })
       .skip(skip)
@@ -211,6 +236,7 @@ const listForRequest = async (req, query = {}) => {
   return {
     items: rows.map(formatOne).filter(Boolean),
     unreadCount,
+    excludeLms: wantsExcludeLms(query),
     pagination: {
       page,
       limit,
@@ -220,15 +246,16 @@ const listForRequest = async (req, query = {}) => {
   };
 };
 
-const unreadCountForRequest = async (req) => {
+const unreadCountForRequest = async (req, query = {}) => {
   const recipient = resolveRecipient(req);
   if (!recipient?.recipientId) return { unreadCount: 0 };
-  const count = await Model.NotificationModel.countDocuments({
+  const filter = applyLmsExclusion({
     recipientType: recipient.recipientType,
     recipientId: toOid(recipient.recipientId),
     readAt: null,
-  });
-  return { unreadCount: count };
+  }, query);
+  const count = await Model.NotificationModel.countDocuments(filter);
+  return { unreadCount: count, excludeLms: wantsExcludeLms(query) };
 };
 
 const markRead = async (req, id) => {
@@ -248,19 +275,21 @@ const markRead = async (req, id) => {
   return formatOne(doc);
 };
 
-const markAllRead = async (req) => {
+const markAllRead = async (req, query = {}) => {
   const recipient = resolveRecipient(req);
   if (!recipient?.recipientId) throw new Error('Unauthorized');
 
+  const filter = applyLmsExclusion({
+    recipientType: recipient.recipientType,
+    recipientId: toOid(recipient.recipientId),
+    readAt: null,
+  }, query);
+
   const result = await Model.NotificationModel.updateMany(
-    {
-      recipientType: recipient.recipientType,
-      recipientId: toOid(recipient.recipientId),
-      readAt: null,
-    },
+    filter,
     { $set: { readAt: new Date() } },
   );
-  return { updated: result.modifiedCount || 0 };
+  return { updated: result.modifiedCount || 0, excludeLms: wantsExcludeLms(query) };
 };
 
 module.exports = {

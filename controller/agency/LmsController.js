@@ -104,6 +104,15 @@ module.exports.generateAssessmentQuestions = async (req, res, next) => {
   }
 };
 
+module.exports.generateLessonContent = async (req, res, next) => {
+  try {
+    const data = await LmsService.generateLessonContent(req, req.params.id, req.body || {});
+    return res.success('Lesson content generated', data);
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports.uploadLessonCover = async (req, res, next) => {
   try {
     const data = await LmsService.uploadLessonCover(req, req.params.id);
