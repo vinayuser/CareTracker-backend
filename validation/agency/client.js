@@ -25,6 +25,11 @@ const clientFields = {
   homeLat: Joi.number().min(-90).max(90).allow(null).optional(),
   homeLng: Joi.number().min(-180).max(180).allow(null).optional(),
   geofenceRadiusMeters: Joi.number().min(50).max(5000).allow(null).optional(),
+  geofenceShape: Joi.string().valid('circle', 'rectangle', 'polygon').optional(),
+  geofencePath: Joi.array().items(Joi.object({
+    lat: Joi.number().min(-90).max(90).required(),
+    lng: Joi.number().min(-180).max(180).required(),
+  })).max(40).optional(),
   phone: stringField,
   phoneHome: stringField,
   email: Joi.string().email().allow('').optional(),

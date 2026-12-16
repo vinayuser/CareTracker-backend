@@ -13,7 +13,7 @@ const CLIENT_PAYLOAD_FIELDS = [
   'intakeDate', 'intakeId',
   'firstName', 'lastName', 'preferredName', 'dateOfBirth', 'gender', 'maritalStatus', 'ssnLast4',
   'streetAddress', 'aptSuite', 'city', 'state', 'zipCode', 'country',
-  'homeLat', 'homeLng', 'geofenceRadiusMeters',
+  'homeLat', 'homeLng', 'geofenceRadiusMeters', 'geofenceShape', 'geofencePath',
   'phone', 'phoneHome', 'email',
   'preferredLanguage', 'ethnicity', 'race',
   'emergencyContactName', 'emergencyContactRelationship', 'emergencyContactPhone',
@@ -78,11 +78,38 @@ const syncDerivedFields = (data) => {
   return next;
 };
 
+const normalizeGeofencePath = (path) => {
+  if (!Array.isArray(path)) return [];
+  return path
+    .map((point) => ({
+      lat: Number(point?.lat),
+      lng: Number(point?.lng),
+    }))
+    .filter((point) => Number.isFinite(point.lat) && Number.isFinite(point.lng)
+      && point.lat >= -90 && point.lat <= 90
+      && point.lng >= -180 && point.lng <= 180)
+    .slice(0, 40);
+};
+
 const pickPayload = (payload) => {
   const data = {};
   CLIENT_PAYLOAD_FIELDS.forEach((field) => {
     if (payload[field] !== undefined) data[field] = payload[field];
   });
+  if (data.geofenceShape && !['circle', 'rectangle', 'polygon'].includes(data.geofenceShape)) {
+    data.geofenceShape = 'circle';
+  }
+  if (data.geofencePath !== undefined) {
+    data.geofencePath = normalizeGeofencePath(data.geofencePath);
+  }
+  if (data.geofenceShape === 'circle') {
+    data.geofencePath = [];
+  } else if (['rectangle', 'polygon'].includes(data.geofenceShape)
+    && Array.isArray(data.geofencePath)
+    && data.geofencePath.length < 3) {
+    data.geofenceShape = 'circle';
+    data.geofencePath = [];
+  }
   return syncDerivedFields(data);
 };
 

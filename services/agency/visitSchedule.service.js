@@ -305,6 +305,26 @@ const haversineMeters = (lat1, lng1, lat2, lng2) => {
   return 2 * R * Math.asin(Math.sqrt(a));
 };
 
+const normalizeGeofencePath = (path) => (Array.isArray(path) ? path : [])
+  .map((point) => ({ lat: Number(point?.lat), lng: Number(point?.lng) }))
+  .filter((point) => Number.isFinite(point.lat) && Number.isFinite(point.lng));
+
+const pointInPolygon = (lat, lng, path) => {
+  const ring = normalizeGeofencePath(path);
+  if (ring.length < 3) return false;
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i, i += 1) {
+    const yi = ring[i].lat;
+    const xi = ring[i].lng;
+    const yj = ring[j].lat;
+    const xj = ring[j].lng;
+    const intersects = ((yi > lat) !== (yj > lat))
+      && (lng < ((xj - xi) * (lat - yi)) / ((yj - yi) || 1e-12) + xi);
+    if (intersects) inside = !inside;
+  }
+  return inside;
+};
+
 const computeLiveElapsedSeconds = (visit, now = new Date()) => {
   const base = Number(visit.elapsedSeconds) || 0;
   if (!visit.isTimerRunning) return base;
@@ -1863,8 +1883,11 @@ const checkInVisit = async (req, visitId, payload = {}) => {
   const lat = payload.lat != null ? Number(payload.lat) : null;
   const lng = payload.lng != null ? Number(payload.lng) : null;
   let clientGeofenceRadius = null;
+  let clientGeofencePath = [];
+  let clientGeofenceShape = 'circle';
   if (visit.clientId) {
-    const client = await Model.ClientModel.findById(visit.clientId).select('homeLat homeLng geofenceRadiusMeters');
+    const client = await Model.ClientModel.findById(visit.clientId)
+      .select('homeLat homeLng geofenceRadiusMeters geofenceShape geofencePath');
     if ((!visit.addressLat || !visit.addressLng) && client?.homeLat != null && client?.homeLng != null) {
       visit.addressLat = client.homeLat;
       visit.addressLng = client.homeLng;
@@ -1872,10 +1895,13 @@ const checkInVisit = async (req, visitId, payload = {}) => {
     if (client?.geofenceRadiusMeters != null) {
       clientGeofenceRadius = Number(client.geofenceRadiusMeters);
     }
+    clientGeofenceShape = client?.geofenceShape || 'circle';
+    clientGeofencePath = normalizeGeofencePath(client?.geofencePath);
   }
   visit.geoWarning = '';
   visit.geoDistanceMeters = null;
   visit.geoWithinFence = null;
+  const hasCustomFence = ['rectangle', 'polygon'].includes(clientGeofenceShape) && clientGeofencePath.length >= 3;
   if (
     settings.geoEnforcement !== 'off'
     && lat != null && lng != null
@@ -1886,9 +1912,13 @@ const checkInVisit = async (req, visitId, payload = {}) => {
       ? clientGeofenceRadius
       : (Number(settings.geoRadiusMeters) || 500);
     visit.geoDistanceMeters = Math.round(distance);
-    visit.geoWithinFence = distance <= radius;
+    visit.geoWithinFence = hasCustomFence
+      ? pointInPolygon(lat, lng, clientGeofencePath)
+      : distance <= radius;
     if (!visit.geoWithinFence) {
-      const msg = `Check-in is ${Math.round(distance)}m from client home (allowed ${radius}m)`;
+      const msg = hasCustomFence
+        ? `Check-in is outside the client geofence (${Math.round(distance)}m from home)`
+        : `Check-in is ${Math.round(distance)}m from client home (allowed ${radius}m)`;
       if (settings.geoEnforcement === 'block') {
         throw new Error(constants.MESSAGE.VISIT.GEO_BLOCKED);
       }
