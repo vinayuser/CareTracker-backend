@@ -1,0 +1,978 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Caretraqer Mobile API",
+    "version": "1.0.0",
+    "description": "Caregiver and client app APIs. All success responses use `{ statusCode, message, data, status }`. Send `Authorization: Bearer <token>` on protected routes. Login with email or login user ID. If login returns `requiresTwoFactor`, finish with `/auth/login/2fa` before calling other routes."
+  },
+  "servers": [
+    { "url": "https://caretraqer.com/api", "description": "Production" },
+    { "url": "http://127.0.0.1:3000/api", "description": "Local" }
+  ],
+  "tags": [
+    { "name": "Auth", "description": "Login, session, profile, and 2FA" },
+    { "name": "Devices", "description": "Expo push token registration" },
+    { "name": "Notifications" },
+    { "name": "Caregiver" },
+    { "name": "Caregiver visits" },
+    { "name": "Caregiver EVV" },
+    { "name": "Caregiver leave" },
+    { "name": "Caregiver LMS" },
+    { "name": "Client" },
+    { "name": "Client visits" },
+    { "name": "Client care plans" },
+    { "name": "Client EVV" }
+  ],
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    },
+    "schemas": {
+      "ApiSuccess": {
+        "type": "object",
+        "properties": {
+          "statusCode": { "type": "integer", "example": 200 },
+          "message": { "type": "string" },
+          "data": {},
+          "status": { "type": "integer", "example": 1 }
+        }
+      },
+      "ApiError": {
+        "type": "object",
+        "properties": {
+          "statusCode": { "type": "integer", "example": 400 },
+          "message": { "type": "string" },
+          "data": { "type": "object" },
+          "status": { "type": "integer", "example": 0 }
+        }
+      },
+      "LoginRequest": {
+        "type": "object",
+        "required": ["email", "password"],
+        "properties": {
+          "email": { "type": "string", "description": "Email or login user ID", "example": "caregiver.user" },
+          "password": { "type": "string", "format": "password" }
+        }
+      },
+      "TwoFactorLoginRequest": {
+        "type": "object",
+        "required": ["twoFactorToken"],
+        "properties": {
+          "twoFactorToken": { "type": "string" },
+          "code": { "type": "string", "pattern": "^[0-9]{6}$" },
+          "backupCode": { "type": "string" }
+        }
+      },
+      "LoginData": {
+        "type": "object",
+        "properties": {
+          "token": { "type": "string" },
+          "requiresTwoFactor": { "type": "boolean" },
+          "twoFactorToken": { "type": "string" },
+          "user": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "name": { "type": "string" },
+              "email": { "type": "string" },
+              "role": { "type": "string", "enum": ["CAREGIVER", "CLIENT"] },
+              "agencyId": { "type": "string" },
+              "agencyName": { "type": "string" },
+              "userId": { "type": "string" },
+              "phone": { "type": "string" },
+              "isFirstLogin": { "type": "boolean" },
+              "twoFactorEnabled": { "type": "boolean" }
+            }
+          }
+        }
+      },
+      "ProfileUpdate": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "phone": { "type": "string" },
+          "dateOfBirth": { "type": "string", "example": "1990-01-15" },
+          "userId": { "type": "string" },
+          "employeeId": { "type": "string" },
+          "jobTitle": { "type": "string" },
+          "department": { "type": "string" },
+          "profilePic": { "type": "string", "description": "Data URL or empty string" }
+        }
+      },
+      "PasswordChange": {
+        "type": "object",
+        "required": ["currentPassword", "newPassword"],
+        "properties": {
+          "currentPassword": { "type": "string" },
+          "newPassword": {
+            "type": "string",
+            "description": "At least 8 characters with uppercase, lowercase, a number, and a special character."
+          }
+        }
+      },
+      "DeviceRegister": {
+        "type": "object",
+        "required": ["pushToken", "platform", "deviceId"],
+        "properties": {
+          "pushToken": { "type": "string", "example": "ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]" },
+          "platform": { "type": "string", "enum": ["android", "ios"] },
+          "deviceId": { "type": "string", "minLength": 8, "maxLength": 128 }
+        }
+      },
+      "VisitLocation": {
+        "type": "object",
+        "properties": {
+          "method": { "type": "string", "example": "gps" },
+          "lat": { "type": "number", "example": 30.2672 },
+          "lng": { "type": "number", "example": -97.7431 },
+          "exception_reason": { "type": "string" },
+          "notes": { "type": "string" }
+        }
+      },
+      "LeaveApply": {
+        "type": "object",
+        "required": ["typeKey", "startDate", "endDate"],
+        "properties": {
+          "typeKey": { "type": "string", "example": "pto" },
+          "startDate": { "type": "string", "example": "2026-12-20" },
+          "endDate": { "type": "string", "example": "2026-12-21" },
+          "reason": { "type": "string" }
+        }
+      },
+      "SignatureBody": {
+        "type": "object",
+        "required": ["signature"],
+        "properties": {
+          "name": { "type": "string" },
+          "signature": { "type": "string", "description": "PNG data URL starting with data:image" },
+          "date": { "type": "string", "example": "2026-12-17" }
+        }
+      },
+      "ClientInfo": {
+        "type": "object",
+        "description": "Updated client details used by the client care plan. The outer client object is not returned.",
+        "properties": {
+          "clientName": { "type": "string" },
+          "dob": { "type": "string" },
+          "address": { "type": "string" },
+          "city": { "type": "string" },
+          "state": { "type": "string" },
+          "zip": { "type": "string" },
+          "phone": { "type": "string" },
+          "email": { "type": "string" },
+          "primaryLanguage": { "type": "string" },
+          "clientId": { "type": "string", "example": "CLT-10002" },
+          "gender": { "type": "string" },
+          "maritalStatus": { "type": "string" },
+          "emergencyContact": { "type": "string" },
+          "emergencyRelationship": { "type": "string" },
+          "emergencyPhone": { "type": "string" }
+        }
+      },
+      "ClientCarePlan": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "planCode": { "type": "string" },
+          "status": { "type": "string" },
+          "quoteStatus": { "type": "string" },
+          "version": { "type": "string" },
+          "clientId": { "type": "string" },
+          "clientPhoto": { "type": "string" },
+          "effectiveDate": { "type": "string" },
+          "reviewDate": { "type": "string" },
+          "hourlyRate": { "type": "number" },
+          "weeklyHours": { "type": "number" },
+          "quotedMonthlyPrice": { "type": "number" },
+          "formData": {
+            "type": "object",
+            "properties": {
+              "clientInfo": { "$ref": "#/components/schemas/ClientInfo" }
+            }
+          },
+          "services": { "type": "array", "items": { "type": "object" } }
+        }
+      },
+      "VideoProgress": {
+        "type": "object",
+        "properties": {
+          "positionSeconds": { "type": "number" },
+          "maxWatchedSeconds": { "type": "number" },
+          "durationSeconds": { "type": "number" }
+        }
+      },
+      "AssessmentSubmit": {
+        "type": "object",
+        "properties": {
+          "assessmentId": { "type": "string" },
+          "answers": {
+            "type": "array",
+            "items": { "type": "object" }
+          }
+        }
+      },
+      "CourseRate": {
+        "type": "object",
+        "required": ["stars"],
+        "properties": {
+          "stars": { "type": "integer", "minimum": 1, "maximum": 5 },
+          "comment": { "type": "string", "maxLength": 500 }
+        }
+      }
+    },
+    "parameters": {
+      "Id": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string" }
+      },
+      "LessonId": {
+        "name": "lessonId",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string" }
+      }
+    },
+    "responses": {
+      "Success": {
+        "description": "Success",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ApiSuccess" }
+          }
+        }
+      },
+      "Error": {
+        "description": "Request failed",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ApiError" }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "Missing, expired, or wrong-role token",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ApiError" }
+          }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": ["Auth"],
+        "summary": "API health",
+        "security": [],
+        "responses": { "200": { "$ref": "#/components/responses/Success" }, "503": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/auth/login": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Login as caregiver or client",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LoginRequest" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "Login success, or a 2FA challenge",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    { "$ref": "#/components/schemas/ApiSuccess" },
+                    { "type": "object", "properties": { "data": { "$ref": "#/components/schemas/LoginData" } } }
+                  ]
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/auth/login/2fa": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Complete login with authenticator or backup code",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TwoFactorLoginRequest" } } }
+        },
+        "responses": { "200": { "$ref": "#/components/responses/Success" }, "400": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/auth/forgot-password": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Request a password reset email",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["email"],
+                "properties": { "email": { "type": "string" } }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/auth/reset-password": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Set a new password from a reset token",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["token", "password"],
+                "properties": {
+                  "token": { "type": "string" },
+                  "password": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "$ref": "#/components/responses/Success" }, "400": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/auth/me": {
+      "get": {
+        "tags": ["Auth"],
+        "summary": "Current signed-in user",
+        "security": [{ "bearerAuth": [] }],
+        "responses": { "200": { "$ref": "#/components/responses/Success" }, "401": { "$ref": "#/components/responses/Unauthorized" } }
+      },
+      "put": {
+        "tags": ["Auth"],
+        "summary": "Update own profile",
+        "description": "Caregiver and client accounts cannot change email from this endpoint.",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProfileUpdate" } } }
+        },
+        "responses": { "200": { "$ref": "#/components/responses/Success" }, "401": { "$ref": "#/components/responses/Unauthorized" } }
+      }
+    },
+    "/auth/password": {
+      "patch": {
+        "tags": ["Auth"],
+        "summary": "Change password",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PasswordChange" } } }
+        },
+        "responses": { "200": { "$ref": "#/components/responses/Success" }, "401": { "$ref": "#/components/responses/Unauthorized" } }
+      }
+    },
+    "/auth/session/status": {
+      "get": {
+        "tags": ["Auth"],
+        "summary": "Session status",
+        "security": [{ "bearerAuth": [] }],
+        "responses": { "200": { "$ref": "#/components/responses/Success" }, "401": { "$ref": "#/components/responses/Unauthorized" } }
+      }
+    },
+    "/auth/session/touch": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Touch session activity",
+        "security": [{ "bearerAuth": [] }],
+        "responses": { "200": { "$ref": "#/components/responses/Success" }, "401": { "$ref": "#/components/responses/Unauthorized" } }
+      }
+    },
+    "/auth/session/keepalive": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Keep session alive",
+        "security": [{ "bearerAuth": [] }],
+        "responses": { "200": { "$ref": "#/components/responses/Success" }, "401": { "$ref": "#/components/responses/Unauthorized" } }
+      }
+    },
+    "/auth/2fa/status": {
+      "get": {
+        "tags": ["Auth"],
+        "summary": "Two-factor status",
+        "security": [{ "bearerAuth": [] }],
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/auth/2fa/setup": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Start two-factor setup",
+        "security": [{ "bearerAuth": [] }],
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/auth/2fa/verify": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Confirm two-factor setup",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["code"],
+                "properties": { "code": { "type": "string", "pattern": "^[0-9]{6}$" } }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/auth/2fa/disable": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Disable two-factor authentication",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["password", "code"],
+                "properties": {
+                  "password": { "type": "string" },
+                  "code": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/devices/register": {
+      "post": {
+        "tags": ["Devices"],
+        "summary": "Register an Expo push token",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DeviceRegister" } } }
+        },
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      },
+      "delete": {
+        "tags": ["Devices"],
+        "summary": "Remove an Expo push token",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["pushToken"],
+                "properties": { "pushToken": { "type": "string" } }
+              }
+            }
+          }
+        },
+        "parameters": [
+          { "name": "pushToken", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/notifications": {
+      "get": {
+        "tags": ["Notifications"],
+        "summary": "List notifications",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1 } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 20, "maximum": 50 } },
+          { "name": "unreadOnly", "in": "query", "schema": { "type": "boolean" } },
+          { "name": "excludeLms", "in": "query", "schema": { "type": "boolean" }, "description": "Omit LMS training notifications" },
+          { "name": "mobile", "in": "query", "schema": { "type": "boolean" }, "description": "Same effect as excludeLms" }
+        ],
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/notifications/unread-count": {
+      "get": {
+        "tags": ["Notifications"],
+        "summary": "Unread notification count",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "excludeLms", "in": "query", "schema": { "type": "boolean" } },
+          { "name": "mobile", "in": "query", "schema": { "type": "boolean" } }
+        ],
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/notifications/read-all": {
+      "patch": {
+        "tags": ["Notifications"],
+        "summary": "Mark all notifications read",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "excludeLms", "in": "query", "schema": { "type": "boolean" } },
+          { "name": "mobile", "in": "query", "schema": { "type": "boolean" } }
+        ],
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/notifications/{id}/read": {
+      "patch": {
+        "tags": ["Notifications"],
+        "summary": "Mark one notification read",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/Id" }],
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/caregiver/profile": {
+      "get": {
+        "tags": ["Caregiver"],
+        "summary": "Caregiver profile",
+        "security": [{ "bearerAuth": [] }],
+        "responses": { "200": { "$ref": "#/components/responses/Success" }, "401": { "$ref": "#/components/responses/Unauthorized" } }
+      }
+    },
+    "/caregiver/dashboard": {
+      "get": {
+        "tags": ["Caregiver"],
+        "summary": "Caregiver dashboard",
+        "security": [{ "bearerAuth": [] }],
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/caregiver/payroll": {
+      "get": {
+        "tags": ["Caregiver"],
+        "summary": "Caregiver payroll summary",
+        "security": [{ "bearerAuth": [] }],
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/caregiver/visits": {
+      "get": {
+        "tags": ["Caregiver visits"],
+        "summary": "List caregiver visits",
+        "description": "If date, from, and to are omitted, the API returns today through the next 14 days.",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "date", "in": "query", "schema": { "type": "string", "example": "2026-12-17" } },
+          { "name": "from", "in": "query", "schema": { "type": "string", "example": "2026-12-17" } },
+          { "name": "to", "in": "query", "schema": { "type": "string", "example": "2026-12-31" } },
+          { "name": "status", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/caregiver/visits/active": {
+      "get": {
+        "tags": ["Caregiver visits"],
+        "summary": "Active checked-in visit",
+        "security": [{ "bearerAuth": [] }],
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/caregiver/visits/{id}/timer": {
+      "get": {
+        "tags": ["Caregiver visits"],
+        "summary": "Visit timer",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/Id" }],
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/caregiver/visits/{id}/check-in": {
+      "post": {
+        "tags": ["Caregiver visits"],
+        "summary": "Check in to a visit",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/Id" }],
+        "requestBody": {
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VisitLocation" } } }
+        },
+        "responses": { "200": { "$ref": "#/components/responses/Success" }, "400": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/caregiver/visits/{id}/check-out": {
+      "post": {
+        "tags": ["Caregiver visits"],
+        "summary": "Check out of a visit",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/Id" }],
+        "requestBody": {
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VisitLocation" } } }
+        },
+        "responses": { "200": { "$ref": "#/components/responses/Success" }, "400": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/caregiver/evv-enrollments": {
+      "get": {
+        "tags": ["Caregiver EVV"],
+        "summary": "List EVV enrollments",
+        "security": [{ "bearerAuth": [] }],
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/caregiver/evv-enrollments/{id}": {
+      "get": {
+        "tags": ["Caregiver EVV"],
+        "summary": "EVV enrollment detail",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/Id" }],
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/caregiver/evv-enrollments/{id}/submit": {
+      "post": {
+        "tags": ["Caregiver EVV"],
+        "summary": "Submit EVV enrollment form",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/Id" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["formData"],
+                "properties": { "formData": { "type": "object" } }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/caregiver/leaves": {
+      "get": {
+        "tags": ["Caregiver leave"],
+        "summary": "My leave requests and balance",
+        "security": [{ "bearerAuth": [] }],
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      },
+      "post": {
+        "tags": ["Caregiver leave"],
+        "summary": "Apply for leave",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LeaveApply" } } }
+        },
+        "responses": { "200": { "$ref": "#/components/responses/Success" }, "400": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/caregiver/leaves/{id}/cancel": {
+      "post": {
+        "tags": ["Caregiver leave"],
+        "summary": "Cancel my pending leave",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/Id" }],
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/caregiver/lms/courses": {
+      "get": {
+        "tags": ["Caregiver LMS"],
+        "summary": "My enrolled courses",
+        "security": [{ "bearerAuth": [] }],
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/caregiver/lms/catalog": {
+      "get": {
+        "tags": ["Caregiver LMS"],
+        "summary": "Published course catalog",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "search", "in": "query", "schema": { "type": "string" } },
+          { "name": "category", "in": "query", "schema": { "type": "string" } },
+          { "name": "level", "in": "query", "schema": { "type": "string", "enum": ["All", "Beginner", "Intermediate", "Advanced"] } },
+          { "name": "price", "in": "query", "schema": { "type": "string", "enum": ["All", "Free", "Paid"] } },
+          { "name": "sort", "in": "query", "schema": { "type": "string", "enum": ["newest", "rating", "price_asc", "price_desc", "title"] } }
+        ],
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/caregiver/lms/courses/{id}/overview": {
+      "get": {
+        "tags": ["Caregiver LMS"],
+        "summary": "Course overview before or after enrollment",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/Id" }],
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/caregiver/lms/courses/{id}/enroll": {
+      "post": {
+        "tags": ["Caregiver LMS"],
+        "summary": "Self-enroll in a course",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/Id" }],
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/caregiver/lms/courses/{id}": {
+      "get": {
+        "tags": ["Caregiver LMS"],
+        "summary": "Enrolled course player payload",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/Id" }],
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/caregiver/lms/courses/{id}/lessons/{lessonId}/video-progress": {
+      "post": {
+        "tags": ["Caregiver LMS"],
+        "summary": "Save lesson video progress",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "$ref": "#/components/parameters/Id" },
+          { "$ref": "#/components/parameters/LessonId" }
+        ],
+        "requestBody": {
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VideoProgress" } } }
+        },
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/caregiver/lms/courses/{id}/lessons/{lessonId}/complete": {
+      "post": {
+        "tags": ["Caregiver LMS"],
+        "summary": "Mark a lesson complete",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "$ref": "#/components/parameters/Id" },
+          { "$ref": "#/components/parameters/LessonId" }
+        ],
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/caregiver/lms/courses/{id}/assessment": {
+      "post": {
+        "tags": ["Caregiver LMS"],
+        "summary": "Submit a course assessment",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/Id" }],
+        "requestBody": {
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AssessmentSubmit" } } }
+        },
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/caregiver/lms/courses/{id}/certificate/apply": {
+      "post": {
+        "tags": ["Caregiver LMS"],
+        "summary": "Apply for a course certificate",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/Id" }],
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/caregiver/lms/courses/{id}/payment/intent": {
+      "post": {
+        "tags": ["Caregiver LMS"],
+        "summary": "Create a Stripe payment intent for a paid course",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/Id" }],
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/caregiver/lms/courses/{id}/payment/confirm": {
+      "post": {
+        "tags": ["Caregiver LMS"],
+        "summary": "Confirm a succeeded Stripe payment",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/Id" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["paymentIntentId"],
+                "properties": { "paymentIntentId": { "type": "string" } }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/caregiver/lms/courses/{id}/rate": {
+      "post": {
+        "tags": ["Caregiver LMS"],
+        "summary": "Rate a completed course",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/Id" }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CourseRate" } } }
+        },
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/client/dashboard": {
+      "get": {
+        "tags": ["Client"],
+        "summary": "Client dashboard",
+        "security": [{ "bearerAuth": [] }],
+        "responses": { "200": { "$ref": "#/components/responses/Success" }, "401": { "$ref": "#/components/responses/Unauthorized" } }
+      }
+    },
+    "/client/visits": {
+      "get": {
+        "tags": ["Client visits"],
+        "summary": "List client visits",
+        "description": "If date, from, and to are omitted, the API returns today through the next 14 days.",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "date", "in": "query", "schema": { "type": "string", "example": "2026-12-17" } },
+          { "name": "from", "in": "query", "schema": { "type": "string" } },
+          { "name": "to", "in": "query", "schema": { "type": "string" } },
+          { "name": "status", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/client/caregivers": {
+      "get": {
+        "tags": ["Client"],
+        "summary": "Caregivers assigned to this client",
+        "security": [{ "bearerAuth": [] }],
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/client/caregivers/{id}": {
+      "get": {
+        "tags": ["Client"],
+        "summary": "Assigned caregiver detail",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/Id" }],
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/client/care-plans": {
+      "get": {
+        "tags": ["Client care plans"],
+        "summary": "Latest care plan",
+        "description": "Returns an array with the latest care plan. Client details are in formData.clientInfo.",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Latest care plan",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    { "$ref": "#/components/schemas/ApiSuccess" },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "array",
+                          "items": { "$ref": "#/components/schemas/ClientCarePlan" }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/client/care-plans/{id}": {
+      "get": {
+        "tags": ["Client care plans"],
+        "summary": "Care plan detail",
+        "description": "Client details are in formData.clientInfo and use the updated client profile. The outer client object is omitted.",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/Id" }],
+        "responses": {
+          "200": {
+            "description": "Care plan",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    { "$ref": "#/components/schemas/ApiSuccess" },
+                    { "type": "object", "properties": { "data": { "$ref": "#/components/schemas/ClientCarePlan" } } }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/client/care-plans/{id}/sign": {
+      "post": {
+        "tags": ["Client care plans"],
+        "summary": "Sign a care plan",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/Id" }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SignatureBody" } } }
+        },
+        "responses": { "200": { "$ref": "#/components/responses/Success" }, "400": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/client/evv-enrollments": {
+      "get": {
+        "tags": ["Client EVV"],
+        "summary": "List client EVV enrollments",
+        "security": [{ "bearerAuth": [] }],
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/client/evv-enrollments/{id}": {
+      "get": {
+        "tags": ["Client EVV"],
+        "summary": "Client EVV enrollment detail",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/Id" }],
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    },
+    "/client/evv-enrollments/{id}/sign": {
+      "post": {
+        "tags": ["Client EVV"],
+        "summary": "Sign an EVV enrollment",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/Id" }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SignatureBody" } } }
+        },
+        "responses": { "200": { "$ref": "#/components/responses/Success" } }
+      }
+    }
+  }
+}

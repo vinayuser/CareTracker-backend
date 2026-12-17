@@ -1,6 +1,11 @@
 const router = require('express').Router();
+const path = require('path');
 const Controller = require('../controller');
 const Auth = require('../common/authenticate');
+
+router.get('/openapi/mobile', (req, res) => {
+  res.sendFile(path.join(__dirname, '../docs/openapi-mobile.json'));
+});
 
 // Unified auth
 router.get('/email/preferences', Controller.EmailPreferenceController.getPreferences);
