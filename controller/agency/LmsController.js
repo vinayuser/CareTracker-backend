@@ -72,6 +72,24 @@ module.exports.listEnrollments = async (req, res, next) => {
   }
 };
 
+module.exports.listCourseReviews = async (req, res, next) => {
+  try {
+    const data = await LmsService.listCourseReviews(req, req.params.id);
+    return res.success('Course reviews loaded', data);
+  } catch (error) {
+    next(error);
+  }
+};
+
+module.exports.removeCourseReview = async (req, res, next) => {
+  try {
+    const data = await LmsService.removeCourseReview(req, req.params.id, req.params.enrollmentId);
+    return res.success('Review removed', data);
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports.enrollCaregivers = async (req, res, next) => {
   try {
     const data = await LmsService.enrollCaregivers(

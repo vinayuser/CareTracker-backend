@@ -1908,7 +1908,7 @@ const checkInVisit = async (req, visitId, payload = {}) => {
     && visit.addressLat != null && visit.addressLng != null
   ) {
     const distance = haversineMeters(lat, lng, visit.addressLat, visit.addressLng);
-    const radius = (Number.isFinite(clientGeofenceRadius) && clientGeofenceRadius >= 50)
+    const radius = (Number.isFinite(clientGeofenceRadius) && clientGeofenceRadius >= 10)
       ? clientGeofenceRadius
       : (Number(settings.geoRadiusMeters) || 500);
     visit.geoDistanceMeters = Math.round(distance);

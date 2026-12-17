@@ -28,7 +28,7 @@ const ClientSchema = new mongoose.Schema(
     homeLat: { type: Number, default: null },
     homeLng: { type: Number, default: null },
     /** Per-client geofence radius in meters (falls back to agency EVV setting when null). */
-    geofenceRadiusMeters: { type: Number, default: null, min: 50, max: 5000 },
+    geofenceRadiusMeters: { type: Number, default: null, min: 10, max: 5000 },
     /** circle = radius around home pin; rectangle/polygon = custom drawn shape. */
     geofenceShape: { type: String, enum: ['circle', 'rectangle', 'polygon'], default: 'circle' },
     /** Drawn geofence vertices. Used when shape is rectangle or polygon. */

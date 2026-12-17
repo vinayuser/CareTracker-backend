@@ -164,6 +164,7 @@ router.get('/subscription-plans/active', Controller.SubscriptionPlanController.g
 router.get('/admin/dashboard', Auth.authenticate('super_admin'), Controller.AdminDashboardController.getDashboard);
 router.get('/admin/lms/overview', Auth.authenticate('super_admin'), Controller.AdminLmsController.getOverview);
 router.get('/admin/lms/courses', Auth.authenticate('super_admin'), Controller.AdminLmsController.listCourses);
+router.get('/admin/lms/courses/:id/reviews', Auth.authenticate('super_admin'), Controller.AdminLmsController.listCourseReviews);
 router.get('/admin/lms/enrollments', Auth.authenticate('super_admin'), Controller.AdminLmsController.listEnrollments);
 router.get('/admin/lms/certificates', Auth.authenticate('super_admin'), Controller.AdminLmsController.listCertificates);
 router.get('/admin/audit-logs/caregivers', Auth.authenticate('super_admin'), Controller.AdminCaregiverActivityController.getCaregivers);
@@ -457,6 +458,8 @@ router.put('/agency/lms/courses/:id', Auth.authenticate('agency_owner', 'hr'), C
 router.post('/agency/lms/courses/:id/publish', Auth.authenticate('agency_owner', 'hr'), Controller.LmsController.publishCourse);
 router.delete('/agency/lms/courses/:id', Auth.authenticate('agency_owner', 'hr'), Controller.LmsController.removeCourse);
 router.get('/agency/lms/courses/:id/enrollments', Auth.authenticate('agency_owner', 'hr'), Controller.LmsController.listEnrollments);
+router.get('/agency/lms/courses/:id/reviews', Auth.authenticate('agency_owner', 'hr'), Controller.LmsController.listCourseReviews);
+router.delete('/agency/lms/courses/:id/reviews/:enrollmentId', Auth.authenticate('agency_owner', 'hr'), Controller.LmsController.removeCourseReview);
 router.post('/agency/lms/courses/:id/enrollments', Auth.authenticate('agency_owner', 'hr'), Controller.LmsController.enrollCaregivers);
 router.post('/agency/lms/courses/:id/certificates/sign', Auth.authenticate('agency_owner', 'hr'), Controller.LmsController.signCertificate);
 router.post(

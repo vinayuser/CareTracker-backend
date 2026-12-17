@@ -28,6 +28,15 @@ module.exports.listEnrollments = async (req, res, next) => {
   }
 };
 
+module.exports.listCourseReviews = async (req, res, next) => {
+  try {
+    const data = await AdminLmsService.listCourseReviews(req.params.id);
+    return res.success(constants.MESSAGE.SUCCESS, data);
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports.listCertificates = async (req, res, next) => {
   try {
     const data = await AdminLmsService.listCertificates(req.query);

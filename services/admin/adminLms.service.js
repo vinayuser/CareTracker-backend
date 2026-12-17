@@ -377,9 +377,49 @@ const listCertificates = async (query = {}) => {
   };
 };
 
+const listCourseReviews = async (courseId) => {
+  const course = await Model.LmsCourseModel.findById(courseId).lean();
+  if (!course) {
+    const err = new Error('Course not found');
+    err.statusCode = 404;
+    throw err;
+  }
+  const rows = await Model.LmsEnrollmentModel.find({
+    courseId,
+    ratingStars: { $gte: 1, $lte: 5 },
+  })
+    .populate('accountId', 'fullName email')
+    .sort({ ratedAt: -1, updatedAt: -1 })
+    .lean();
+
+  return {
+    course: {
+      id: String(course._id),
+      title: course.title || '',
+      rating: {
+        average: Number(course.rating?.average) || 0,
+        count: Number(course.rating?.count) || 0,
+      },
+    },
+    items: rows.map((row) => {
+      const account = row.accountId || {};
+      return {
+        id: String(row._id),
+        enrollmentId: String(row._id),
+        caregiverName: account.fullName || 'Caregiver',
+        caregiverEmail: account.email || '',
+        stars: Number(row.ratingStars) || 0,
+        comment: String(row.ratingComment || '').trim(),
+        ratedAt: row.ratedAt || row.updatedAt || null,
+      };
+    }),
+  };
+};
+
 module.exports = {
   getOverview,
   listCourses,
   listEnrollments,
   listCertificates,
+  listCourseReviews,
 };

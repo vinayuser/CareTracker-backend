@@ -994,8 +994,28 @@ const listCourses = async (req, query = {}) => {
   if (query.search) {
     filter.title = { $regex: String(query.search).trim(), $options: 'i' };
   }
-  const rows = await Model.LmsCourseModel.find(filter).sort({ createdAt: -1, _id: -1 }).lean();
-  return rows.map((row) => formatCourse(row, agency));
+
+  const limit = Math.min(50, Math.max(1, Number(query.limit) || 9));
+  const requestedPage = Math.max(1, Number(query.page) || 1);
+  const total = await Model.LmsCourseModel.countDocuments(filter);
+  const totalPages = Math.max(1, Math.ceil(total / limit) || 1);
+  const page = Math.min(requestedPage, totalPages);
+  const skip = (page - 1) * limit;
+  const rows = await Model.LmsCourseModel.find(filter)
+    .sort({ createdAt: -1, _id: -1 })
+    .skip(skip)
+    .limit(limit)
+    .lean();
+
+  return {
+    items: rows.map((row) => formatCourse(row, agency)),
+    page,
+    limit,
+    total,
+    totalPages,
+    from: total === 0 ? 0 : skip + 1,
+    to: Math.min(skip + rows.length, total),
+  };
 };
 
 const getCourse = async (req, courseId) => {
@@ -1029,7 +1049,9 @@ const createCourse = async (req, payload = {}) => {
     assessmentRequired: payload.assessmentRequired !== false,
     passScore: Number(payload.passScore) || 80,
     additionalInstructions: payload.additionalInstructions || '',
-    learningObjectives: draft.learningObjectives,
+    learningObjectives: Array.isArray(payload.learningObjectives)
+      ? payload.learningObjectives.map((item) => String(item || '').trim()).filter(Boolean).slice(0, 12)
+      : draft.learningObjectives,
     lessons: draft.lessons,
     assessment: draft.assessment,
     status: 'Draft',
@@ -1082,7 +1104,14 @@ const updateCourse = async (req, courseId, payload = {}) => {
     'additionalInstructions', 'learningObjectives', 'coverImageUrl',
   ];
   fields.forEach((key) => {
-    if (payload[key] !== undefined) course[key] = payload[key];
+    if (payload[key] === undefined) return;
+    if (key === 'learningObjectives') {
+      course.learningObjectives = Array.isArray(payload.learningObjectives)
+        ? payload.learningObjectives.map((item) => String(item || '').trim()).filter(Boolean).slice(0, 12)
+        : [];
+      return;
+    }
+    course[key] = payload[key];
   });
 
   if (payload.lessons !== undefined) {
@@ -1852,6 +1881,84 @@ const removeCourse = async (req, courseId) => {
   return { id: String(courseId) };
 };
 
+const listCourseReviews = async (req, courseId) => {
+  const agencyId = getAgencyId(req);
+  await requireLmsEnabled(agencyId);
+  const course = await Model.LmsCourseModel.findOne({ _id: courseId, agencyId }).lean();
+  if (!course) {
+    const err = new Error('Course not found');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const rows = await Model.LmsEnrollmentModel.find({
+    agencyId,
+    courseId,
+    ratingStars: { $gte: 1, $lte: 5 },
+  })
+    .populate('accountId', 'fullName email')
+    .sort({ ratedAt: -1, updatedAt: -1 })
+    .lean();
+
+  return {
+    course: {
+      id: String(course._id),
+      title: course.title || '',
+      rating: {
+        average: Number(course.rating?.average) || 0,
+        count: Number(course.rating?.count) || 0,
+      },
+    },
+    items: rows.map((row) => {
+      const account = row.accountId || {};
+      return {
+        id: String(row._id),
+        enrollmentId: String(row._id),
+        accountId: String(account._id || row.accountId || ''),
+        caregiverName: account.fullName || 'Caregiver',
+        caregiverEmail: account.email || '',
+        stars: Number(row.ratingStars) || 0,
+        comment: String(row.ratingComment || '').trim(),
+        ratedAt: row.ratedAt || row.updatedAt || null,
+      };
+    }),
+  };
+};
+
+const removeCourseReview = async (req, courseId, enrollmentId) => {
+  const agencyId = getAgencyId(req);
+  await requireLmsEnabled(agencyId);
+  const course = await Model.LmsCourseModel.findOne({ _id: courseId, agencyId }).select('_id').lean();
+  if (!course) {
+    const err = new Error('Course not found');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const enrollment = await Model.LmsEnrollmentModel.findOne({
+    _id: enrollmentId,
+    agencyId,
+    courseId,
+  });
+  if (!enrollment) {
+    const err = new Error('Review not found');
+    err.statusCode = 404;
+    throw err;
+  }
+  if (!enrollment.ratingStars) {
+    const err = new Error('This enrollment has no review to remove');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  enrollment.ratingStars = null;
+  enrollment.ratingComment = '';
+  enrollment.ratedAt = null;
+  await enrollment.save();
+  await recalculateCourseRating(courseId);
+  return listCourseReviews(req, courseId);
+};
+
 const listEnrollments = async (req, courseId, query = {}) => {
   const agencyId = getAgencyId(req);
   const agency = await requireLmsEnabled(agencyId);
@@ -2395,6 +2502,7 @@ const getMyCourse = async (req, courseId) => {
           durationMinutes: lesson.durationMinutes,
           order: lesson.order,
           description: lesson.description || '',
+          coverImageUrl: lesson.coverImageUrl || '',
           contentHtml: '',
           videoUrl: '',
           keyTopics: [],
@@ -2460,15 +2568,20 @@ const getCourseOverview = async (req, courseId) => {
   const formatted = formatCourse(course, agency);
   const freeCount = getFreePreviewCount(course);
   const assessments = getCourseAssessments(course);
+  const formattedLessons = new Map(
+    (formatted.lessons || []).map((lesson) => [String(lesson.id || lesson._id || ''), lesson]),
+  );
   const curriculum = [];
   sortedLessons(course).forEach((lesson, index) => {
     const order = Number.isFinite(Number(lesson.order)) ? Number(lesson.order) : index;
+    const formattedLesson = formattedLessons.get(String(lesson._id)) || {};
     curriculum.push({
       type: 'lesson',
       id: String(lesson._id),
       title: lesson.title,
       description: lesson.description || '',
       durationMinutes: lesson.durationMinutes || 10,
+      coverImageUrl: formattedLesson.coverImageUrl || '',
       order,
       isFreePreview: !formatted.pricing.isPaid || index < freeCount,
     });
@@ -3229,6 +3342,8 @@ module.exports = {
   publishCourse,
   removeCourse,
   listEnrollments,
+  listCourseReviews,
+  removeCourseReview,
   listLmsPayments,
   enrollCaregivers,
   signCertificate,
