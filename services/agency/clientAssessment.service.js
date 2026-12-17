@@ -16,6 +16,7 @@ const {
   agencyPortalUrl,
 } = require('../common/notifyHelpers');
 const { allocateNextCode, isDuplicateKeyError } = require('../../common/agencyCodeSequence');
+const { buildQuoteEstimate } = require('../../common/quoteEstimate');
 const NotificationService = require('../common/notification.service');
 
 const getAgencyAccount = (req) => req.agency_owner || req.hr;
@@ -103,7 +104,20 @@ const formatAssessment = (doc, req = null) => {
     item.hourlyRate = plan.hourlyRate;
     item.weeklyHours = plan.weeklyHours;
     item.quotedMonthlyPrice = plan.quotedMonthlyPrice;
+    item.quotedWeeklyPrice = plan.quotedWeeklyPrice;
+    item.quotedHours = plan.quotedHours;
+    item.quotePeriodType = plan.quotePeriodType;
+    item.quoteStartDate = plan.quoteStartDate;
+    item.quoteEndDate = plan.quoteEndDate;
+    item.quoteDays = plan.quoteDays;
+    item.services = Array.isArray(plan.services) ? plan.services : [];
   }
+  item.startOfCareDate = doc.formData?.carePlanSummary?.startOfCareDate
+    || doc.formData?.forms?.['110']?.startOfCareDate
+    || '';
+  item.requestedServices = Array.isArray(doc.formData?.requestedServices) && doc.formData.requestedServices.length
+    ? doc.formData.requestedServices
+    : (Array.isArray(doc.formData?.forms?.['110']?.requestedServices) ? doc.formData.forms['110'].requestedServices : []);
   if (clientDoc) {
     item.client = formatClient(clientDoc, req);
     item.clientPhoto = item.client?.profilePic || '';
@@ -138,6 +152,23 @@ const formatAssessmentListItem = (doc, req = null) => {
   item.hourlyRate = plan?.hourlyRate;
   item.weeklyHours = plan?.weeklyHours;
   item.quotedMonthlyPrice = plan?.quotedMonthlyPrice;
+  item.quotedWeeklyPrice = plan?.quotedWeeklyPrice;
+  item.quotedHours = plan?.quotedHours;
+  item.quotePeriodType = plan?.quotePeriodType;
+  item.quoteStartDate = plan?.quoteStartDate;
+  item.quoteEndDate = plan?.quoteEndDate;
+  item.quoteDays = plan?.quoteDays;
+  item.services = Array.isArray(plan?.services) ? plan.services : [];
+  item.startOfCareDate = doc.startOfCareDate
+    || doc.formData?.carePlanSummary?.startOfCareDate
+    || doc.formData?.forms?.['110']?.startOfCareDate
+    || '';
+  const requested = doc.requestedServices
+    || doc.formRequestedServices
+    || doc.formData?.requestedServices
+    || doc.formData?.forms?.['110']?.requestedServices
+    || [];
+  item.requestedServices = Array.isArray(requested) ? requested : [];
   item.clientPhoto = photoPath ? functions.buildUploadUrl(photoPath, req) : '';
   const storedProgress = doc.packetProgress && typeof doc.packetProgress === 'object'
     ? {
@@ -191,6 +222,15 @@ const notifyQuoteGenerated = async (req, assessment, plan) => {
       weeklyHours: plan.weeklyHours,
       hourlyRate: plan.hourlyRate,
       quotedMonthlyPrice: plan.quotedMonthlyPrice,
+      quotedWeeklyPrice: plan.quotedWeeklyPrice,
+      quotedHours: plan.quotedHours,
+      quotePeriodType: plan.quotePeriodType,
+      quoteStartDate: plan.quoteStartDate,
+      quoteEndDate: plan.quoteEndDate,
+      quoteDays: plan.quoteDays,
+      services: Array.isArray(plan.services)
+        ? plan.services.filter((service) => service?.enabled !== false).map((service) => service.category).filter(Boolean)
+        : [],
       portalUrl: agencyPortalUrl(req, `/agency/care-plans/${plan._id}`),
     };
     await notifyMany([...ownerEmails, clientEmail], (to) => sendQuoteGeneratedEmail({
@@ -445,6 +485,36 @@ const getAll = async (req, query = {}) => {
           agencyId: 1,
           formMeta: '$formData.formMeta',
           recommendedWeeklyHours: '$formData.carePlanSummary.recommendedWeeklyHours',
+          startOfCareDate: {
+            $ifNull: ['$formData.carePlanSummary.startOfCareDate', '$formData.forms.110.startOfCareDate'],
+          },
+          requestedServices: {
+            $let: {
+              vars: {
+                primary: {
+                  $cond: [
+                    { $isArray: '$formData.requestedServices' },
+                    '$formData.requestedServices',
+                    [],
+                  ],
+                },
+                fallback: {
+                  $cond: [
+                    { $isArray: '$formData.forms.110.requestedServices' },
+                    '$formData.forms.110.requestedServices',
+                    [],
+                  ],
+                },
+              },
+              in: {
+                $cond: [
+                  { $gt: [{ $size: '$$primary' }, 0] },
+                  '$$primary',
+                  '$$fallback',
+                ],
+              },
+            },
+          },
         },
       },
       {
@@ -453,7 +523,20 @@ const getAll = async (req, query = {}) => {
           let: { planId: '$carePlanId' },
           pipeline: [
             { $match: { $expr: { $eq: ['$_id', '$$planId'] } } },
-            { $project: { hourlyRate: 1, weeklyHours: 1, quotedMonthlyPrice: 1 } },
+            {
+              $project: {
+                hourlyRate: 1,
+                weeklyHours: 1,
+                quotedMonthlyPrice: 1,
+                quotedWeeklyPrice: 1,
+                quotedHours: 1,
+                quotePeriodType: 1,
+                quoteStartDate: 1,
+                quoteEndDate: 1,
+                quoteDays: 1,
+                services: 1,
+              },
+            },
           ],
           as: '_carePlan',
         },
@@ -641,7 +724,15 @@ const generateQuote = async (req, id, pricing) => {
   const summary = formData.carePlanSummary || {};
   const weeklyHours = pricing.weeklyHours ?? (Number(summary.recommendedWeeklyHours) || 0);
   const hourlyRate = pricing.hourlyRate ?? 0;
-  const quotedMonthlyPrice = pricing.quotedMonthlyPrice ?? Math.round(weeklyHours * hourlyRate * 4.33 * 100) / 100;
+  const estimate = buildQuoteEstimate({
+    hourlyRate,
+    weeklyHours,
+    periodType: pricing.periodType,
+    startDate: pricing.startDate || summary.startOfCareDate || formData.forms?.['110']?.startOfCareDate,
+    endDate: pricing.endDate,
+    month: pricing.month,
+  });
+  const quotedMonthlyPrice = estimate.estimatedTotal;
 
   const seededForm = mapAssessmentToCarePlanFormData(formData, assessment, req);
 
@@ -655,10 +746,20 @@ const generateQuote = async (req, id, pricing) => {
     hourlyRate,
     weeklyHours,
     quotedMonthlyPrice,
-    effectiveDate: summary.startOfCareDate || '',
+    quotedWeeklyPrice: estimate.weeklyPrice,
+    quotedHours: estimate.estimatedHours,
+    quotePeriodType: estimate.periodType,
+    quoteStartDate: estimate.startDate,
+    quoteEndDate: estimate.endDate,
+    quoteDays: estimate.days,
+    effectiveDate: summary.startOfCareDate || estimate.startDate || '',
     reviewDate: '',
     assessmentNotes: formData.coordinatorNotes || '',
-    services: mapRequestedServices(formData.requestedServices),
+    services: mapRequestedServices(
+      (Array.isArray(formData.requestedServices) && formData.requestedServices.length)
+        ? formData.requestedServices
+        : (formData.forms?.['110']?.requestedServices || []),
+    ),
     formData: seededForm,
     createdByAccountId: getAccountId(req),
   });
@@ -678,6 +779,12 @@ const generateQuote = async (req, id, pricing) => {
       hourlyRate: plan.hourlyRate,
       weeklyHours: plan.weeklyHours,
       quotedMonthlyPrice: plan.quotedMonthlyPrice,
+      quotedWeeklyPrice: plan.quotedWeeklyPrice,
+      quotedHours: plan.quotedHours,
+      quotePeriodType: plan.quotePeriodType,
+      quoteStartDate: plan.quoteStartDate,
+      quoteEndDate: plan.quoteEndDate,
+      quoteDays: plan.quoteDays,
     },
   };
 };
@@ -697,11 +804,35 @@ const updateQuote = async (req, id, pricing) => {
 
   const weeklyHours = pricing.weeklyHours ?? plan.weeklyHours ?? 0;
   const hourlyRate = pricing.hourlyRate ?? plan.hourlyRate ?? 0;
-  plan.hourlyRate = hourlyRate;
-  plan.weeklyHours = weeklyHours;
-  plan.quotedMonthlyPrice = pricing.quotedMonthlyPrice
-    ?? Math.round(weeklyHours * hourlyRate * 4.33 * 100) / 100;
-  await plan.save();
+  const legacyQuote = !plan.quoteStartDate && !(Number(plan.quoteDays) > 0);
+  const pricingUnchanged = Number(hourlyRate) === Number(plan.hourlyRate || 0)
+    && Number(weeklyHours) === Number(plan.weeklyHours || 0);
+  // Existing quotes created with the old monthly formula keep that saved total
+  // unless the agency changes the rate, hours, or estimate period.
+  if (legacyQuote && pricingUnchanged && !pricing.periodType) {
+    plan.hourlyRate = hourlyRate;
+    plan.weeklyHours = weeklyHours;
+    await plan.save();
+  } else {
+    const estimate = buildQuoteEstimate({
+      hourlyRate,
+      weeklyHours,
+      periodType: pricing.periodType || plan.quotePeriodType,
+      startDate: pricing.startDate || plan.quoteStartDate || plan.effectiveDate,
+      endDate: pricing.endDate || plan.quoteEndDate,
+      month: pricing.month,
+    });
+    plan.hourlyRate = hourlyRate;
+    plan.weeklyHours = weeklyHours;
+    plan.quotedMonthlyPrice = estimate.estimatedTotal;
+    plan.quotedWeeklyPrice = estimate.weeklyPrice;
+    plan.quotedHours = estimate.estimatedHours;
+    plan.quotePeriodType = estimate.periodType;
+    plan.quoteStartDate = estimate.startDate;
+    plan.quoteEndDate = estimate.endDate;
+    plan.quoteDays = estimate.days;
+    await plan.save();
+  }
   await notifyQuoteGenerated(req, assessment, plan);
 
   return {
@@ -714,6 +845,12 @@ const updateQuote = async (req, id, pricing) => {
       hourlyRate: plan.hourlyRate,
       weeklyHours: plan.weeklyHours,
       quotedMonthlyPrice: plan.quotedMonthlyPrice,
+      quotedWeeklyPrice: plan.quotedWeeklyPrice,
+      quotedHours: plan.quotedHours,
+      quotePeriodType: plan.quotePeriodType,
+      quoteStartDate: plan.quoteStartDate,
+      quoteEndDate: plan.quoteEndDate,
+      quoteDays: plan.quoteDays,
       version: plan.version,
     },
   };

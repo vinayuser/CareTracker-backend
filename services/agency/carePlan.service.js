@@ -315,7 +315,7 @@ const update = async (req, id, payload) => {
     doc.clientId = client._id;
   }
 
-  ['status', 'effectiveDate', 'reviewDate', 'assessmentNotes', 'hourlyRate', 'weeklyHours', 'quotedMonthlyPrice', 'agreementDate'].forEach((field) => {
+  ['status', 'effectiveDate', 'reviewDate', 'assessmentNotes', 'hourlyRate', 'weeklyHours', 'quotedMonthlyPrice', 'quotedWeeklyPrice', 'quotedHours', 'quotePeriodType', 'quoteStartDate', 'quoteEndDate', 'quoteDays', 'agreementDate'].forEach((field) => {
     if (payload[field] !== undefined) doc[field] = payload[field];
   });
 

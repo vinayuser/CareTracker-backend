@@ -1275,9 +1275,22 @@ const sendQuoteGeneratedEmail = async ({
   weeklyHours,
   hourlyRate,
   quotedMonthlyPrice,
+  quotedWeeklyPrice,
+  quotedHours,
+  quoteStartDate,
+  quoteEndDate,
+  quoteDays,
+  services,
   portalUrl,
 }) => {
   const subject = `Care quote ready${clientName ? ` — ${clientName}` : ''}`;
+  const serviceList = Array.isArray(services) ? services.filter(Boolean) : [];
+  const periodLabel = quoteStartDate && quoteEndDate
+    ? `${quoteStartDate} to ${quoteEndDate}${quoteDays ? ` (${quoteDays} days)` : ''}`
+    : '';
+  const weeklyCost = quotedWeeklyPrice != null
+    ? quotedWeeklyPrice
+    : (hourlyRate != null && weeklyHours != null ? Number(hourlyRate) * Number(weeklyHours) : null);
 
   const text = [
     `Hello ${recipientName || 'there'},`,
@@ -1286,9 +1299,15 @@ const sendQuoteGeneratedEmail = async ({
     clientName ? `Client: ${clientName}` : '',
     assessmentCode ? `Assessment: ${assessmentCode}` : '',
     planCode ? `Care plan: ${planCode}` : '',
-    weeklyHours != null ? `Weekly hours: ${weeklyHours}` : '',
+    serviceList.length ? `Services: ${serviceList.join(', ')}` : '',
+    periodLabel ? `Estimate period: ${periodLabel}` : '',
     hourlyRate != null ? `Hourly rate: ${money(hourlyRate)}` : '',
-    quotedMonthlyPrice != null ? `Quoted monthly: ${money(quotedMonthlyPrice)}` : '',
+    weeklyHours != null ? `Weekly hours: ${weeklyHours}` : '',
+    weeklyCost != null ? `Weekly cost: ${money(weeklyCost)}` : '',
+    quotedHours != null && weeklyHours ? `Weeks: ${Number(quotedHours) / Number(weeklyHours)}` : '',
+    quotedHours != null ? `Estimated hours: ${quotedHours}` : '',
+    quotedMonthlyPrice != null ? `Estimated total: ${money(quotedMonthlyPrice)}` : '',
+    'This is an estimate. Invoices use completed visit hours.',
     portalUrl ? `View: ${portalUrl}` : '',
     '',
     'Thank you,',
@@ -1305,11 +1324,17 @@ const sendQuoteGeneratedEmail = async ({
       <tr><td style="padding:14px 16px;font-size:14px;">
         ${assessmentCode ? `<p style="margin:0 0 8px;"><span style="color:#64748b;">Assessment</span><br /><strong>${escapeHtml(assessmentCode)}</strong></p>` : ''}
         ${planCode ? `<p style="margin:0 0 8px;"><span style="color:#64748b;">Care plan</span><br /><strong>${escapeHtml(planCode)}</strong></p>` : ''}
-        ${weeklyHours != null ? `<p style="margin:0 0 8px;"><span style="color:#64748b;">Weekly hours</span><br /><strong>${escapeHtml(String(weeklyHours))}</strong></p>` : ''}
+        ${serviceList.length ? `<p style="margin:0 0 8px;"><span style="color:#64748b;">Services included</span><br /><strong>${escapeHtml(serviceList.join(', '))}</strong></p>` : ''}
+        ${periodLabel ? `<p style="margin:0 0 8px;"><span style="color:#64748b;">Estimate period</span><br /><strong>${escapeHtml(periodLabel)}</strong></p>` : ''}
         ${hourlyRate != null ? `<p style="margin:0 0 8px;"><span style="color:#64748b;">Hourly rate</span><br /><strong>${escapeHtml(money(hourlyRate))}</strong></p>` : ''}
-        ${quotedMonthlyPrice != null ? `<p style="margin:0;"><span style="color:#64748b;">Quoted monthly</span><br /><strong>${escapeHtml(money(quotedMonthlyPrice))}</strong></p>` : ''}
+        ${weeklyHours != null ? `<p style="margin:0 0 8px;"><span style="color:#64748b;">Weekly hours</span><br /><strong>${escapeHtml(String(weeklyHours))}</strong></p>` : ''}
+        ${weeklyCost != null ? `<p style="margin:0 0 8px;"><span style="color:#64748b;">Weekly cost</span><br /><strong>${escapeHtml(money(weeklyCost))}</strong></p>` : ''}
+        ${quotedHours != null && weeklyHours ? `<p style="margin:0 0 8px;"><span style="color:#64748b;">Weeks</span><br /><strong>${escapeHtml(String(Number(quotedHours) / Number(weeklyHours)))}</strong></p>` : ''}
+        ${quotedHours != null ? `<p style="margin:0 0 8px;"><span style="color:#64748b;">Estimated hours</span><br /><strong>${escapeHtml(String(quotedHours))}</strong></p>` : ''}
+        ${quotedMonthlyPrice != null ? `<p style="margin:0;"><span style="color:#64748b;">Estimated total</span><br /><strong>${escapeHtml(money(quotedMonthlyPrice))}</strong></p>` : ''}
       </td></tr>
     </table>
+    <p style="margin:0 0 12px;color:#64748b;font-size:13px;">This is an estimate. Invoices use completed visit hours.</p>
     ${portalUrl ? ctaButton(portalUrl, 'Review quote') : ''}
   `);
 
@@ -1336,7 +1361,7 @@ const sendQuoteAcceptedEmail = async ({
     clientName ? `Client: ${clientName}` : '',
     assessmentCode ? `Assessment: ${assessmentCode}` : '',
     planCode ? `Care plan: ${planCode}` : '',
-    quotedMonthlyPrice != null ? `Monthly price: ${money(quotedMonthlyPrice)}` : '',
+    quotedMonthlyPrice != null ? `Estimated total: ${money(quotedMonthlyPrice)}` : '',
     portalUrl ? `View: ${portalUrl}` : '',
     '',
     'Thank you,',
@@ -1354,7 +1379,7 @@ const sendQuoteAcceptedEmail = async ({
       <tr><td style="padding:14px 16px;font-size:14px;">
         ${assessmentCode ? `<p style="margin:0 0 8px;"><span style="color:#64748b;">Assessment</span><br /><strong>${escapeHtml(assessmentCode)}</strong></p>` : ''}
         ${planCode ? `<p style="margin:0 0 8px;"><span style="color:#64748b;">Care plan</span><br /><strong>${escapeHtml(planCode)}</strong></p>` : ''}
-        ${quotedMonthlyPrice != null ? `<p style="margin:0;"><span style="color:#64748b;">Monthly price</span><br /><strong>${escapeHtml(money(quotedMonthlyPrice))}</strong></p>` : ''}
+        ${quotedMonthlyPrice != null ? `<p style="margin:0;"><span style="color:#64748b;">Estimated total</span><br /><strong>${escapeHtml(money(quotedMonthlyPrice))}</strong></p>` : ''}
       </td></tr>
     </table>
     ${portalUrl ? ctaButton(portalUrl, 'Open care plan') : ''}

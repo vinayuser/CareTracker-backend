@@ -26,5 +26,9 @@ module.exports = {
     hourlyRate: Joi.number().min(0).required(),
     weeklyHours: Joi.number().min(0).required(),
     quotedMonthlyPrice: Joi.number().min(0).optional(),
+    periodType: Joi.string().valid('week', '2weeks', '4weeks', 'month', 'custom').optional(),
+    startDate: Joi.string().allow('').optional(),
+    endDate: Joi.string().allow('').optional(),
+    month: Joi.string().allow('').optional(),
   }),
 };
