@@ -281,6 +281,47 @@ const getDashboard = async (req) => {
   };
 };
 
+const liveClientInfo = (client = {}) => ({
+  clientName: `${client.firstName || ''} ${client.lastName || ''}`.trim() || client.fullName || '',
+  dob: client.dateOfBirth || '',
+  address: [client.streetAddress, client.aptSuite].filter(Boolean).join(' '),
+  city: client.city || '',
+  state: client.state || '',
+  zip: client.zipCode || '',
+  phone: client.phone || client.phoneHome || '',
+  email: client.email || '',
+  primaryLanguage: client.preferredLanguage || client.primaryLanguage || '',
+  clientId: client.clientCode || '',
+  gender: client.gender || '',
+  maritalStatus: client.maritalStatus || '',
+  emergencyContact: client.emergencyContactName || '',
+  emergencyRelationship: client.emergencyContactRelationship || '',
+  emergencyPhone: client.emergencyContactPhone || '',
+});
+
+const formatClientPortalCarePlan = (doc, req) => {
+  const plan = CarePlanService.formatCarePlan(doc, doc.clientId, req);
+  if (!plan) return null;
+
+  const client = plan.client || null;
+  const formData = plan.formData && typeof plan.formData === 'object'
+    ? { ...(plan.formData.toObject?.() || plan.formData) }
+    : {};
+  const clientInfo = { ...(formData.clientInfo || {}) };
+
+  if (client) {
+    Object.entries(liveClientInfo(client)).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== '') clientInfo[key] = value;
+    });
+  }
+
+  formData.clientInfo = clientInfo;
+  plan.formData = formData;
+  plan.clientPhoto = client?.profilePic || '';
+  delete plan.client;
+  return plan;
+};
+
 const getCarePlans = async (req) => {
   const { agencyId, client } = await resolveClient(req);
   // Client portal shows only the latest care plan (prefer Active).
@@ -293,7 +334,7 @@ const getCarePlans = async (req) => {
       .populate('clientId');
   }
   if (!doc) return [];
-  return [CarePlanService.formatCarePlan(doc, doc.clientId, req)];
+  return [formatClientPortalCarePlan(doc, req)];
 };
 
 const getCarePlanById = async (req, id) => {
@@ -304,7 +345,7 @@ const getCarePlanById = async (req, id) => {
     clientId: client._id,
   }).populate('clientId');
   if (!doc) throw new Error(constants.MESSAGE.CARE_PLAN.NOT_FOUND);
-  return CarePlanService.formatCarePlan(doc, doc.clientId, req);
+  return formatClientPortalCarePlan(doc, req);
 };
 
 const hasClientSignature = (formData = {}) => {
@@ -350,7 +391,7 @@ const signCarePlan = async (req, id) => {
   doc.formData = formData;
   doc.markModified('formData');
   await doc.save();
-  return CarePlanService.formatCarePlan(doc, doc.clientId, req);
+  return formatClientPortalCarePlan(doc, req);
 };
 
 const parseSkills = (skills) => {
