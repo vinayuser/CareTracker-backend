@@ -17,6 +17,7 @@ module.exports.AgencyCaregiverService = require('./agency/agencyCaregiver.servic
 module.exports.ClientService = require('./agency/client.service');
 module.exports.LeadService = require('./agency/lead.service');
 module.exports.ClientAssessmentService = require('./agency/clientAssessment.service');
+module.exports.AssessmentFormService = require('./admin/assessmentForm.service');
 module.exports.CarePlanService = require('./agency/carePlan.service');
 module.exports.InsuranceIntakeService = require('./agency/insuranceIntake.service');
 module.exports.EvvEnrollmentService = require('./agency/evvEnrollment.service');

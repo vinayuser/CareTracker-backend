@@ -17,6 +17,8 @@ const {
 } = require('../common/notifyHelpers');
 const { allocateNextCode, isDuplicateKeyError } = require('../../common/agencyCodeSequence');
 const { buildQuoteEstimate } = require('../../common/quoteEstimate');
+const { LOCKED_FORM_CODE } = require('../../common/assessmentFormCatalog');
+const { getDefaultPacketFormsForAgency } = require('../admin/assessmentForm.service');
 const NotificationService = require('../common/notification.service');
 
 const getAgencyAccount = (req) => req.agency_owner || req.hr;
@@ -73,16 +75,54 @@ const PACKET_FORM_CODES = [
   '1009', '1081', '1082', '1083', '7000', '7050',
 ];
 
-const packetProgressFromFormData = (formData = {}) => {
+const normalizePacketForms = (packetForms) => {
+  const list = Array.isArray(packetForms) && packetForms.length
+    ? packetForms
+    : PACKET_FORM_CODES.map((code) => ({ code, version: 1, status: 'active' }));
+  const seen = new Set();
+  const out = [];
+  list.forEach((entry) => {
+    const code = String(entry?.code || '').trim();
+    if (!code || seen.has(code)) return;
+    seen.add(code);
+    const isLocked = code === LOCKED_FORM_CODE;
+    const status = isLocked ? 'active' : (entry.status === 'archived' ? 'archived' : 'active');
+    out.push({
+      code,
+      version: Number(entry.version) > 0 ? Number(entry.version) : 1,
+      status,
+      addedAt: entry.addedAt || new Date(),
+      archivedAt: status === 'archived' ? (entry.archivedAt || new Date()) : null,
+    });
+  });
+  if (!seen.has(LOCKED_FORM_CODE)) {
+    out.unshift({
+      code: LOCKED_FORM_CODE,
+      version: 1,
+      status: 'active',
+      addedAt: new Date(),
+      archivedAt: null,
+    });
+  }
+  return out;
+};
+
+const activeCodesFromPacketForms = (packetForms) => {
+  const normalized = normalizePacketForms(packetForms);
+  return normalized.filter((f) => f.status !== 'archived').map((f) => f.code);
+};
+
+const packetProgressFromFormData = (formData = {}, packetForms = null) => {
   const meta = formData?.formMeta || {};
+  const codes = activeCodesFromPacketForms(packetForms);
   let saved = 0;
   let started = 0;
-  PACKET_FORM_CODES.forEach((code) => {
+  codes.forEach((code) => {
     const status = meta[code]?.status;
     if (status === 'saved' || status === 'complete') saved += 1;
     else if (status === 'in_progress') started += 1;
   });
-  return { total: PACKET_FORM_CODES.length, saved, started };
+  return { total: codes.length, saved, started };
 };
 
 const escapeRegex = (value) => String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -125,7 +165,8 @@ const formatAssessment = (doc, req = null) => {
     item.client = null;
     item.clientPhoto = '';
   }
-  item.packetProgress = doc.packetProgress || packetProgressFromFormData(doc.formData);
+  item.packetForms = normalizePacketForms(doc.packetForms);
+  item.packetProgress = doc.packetProgress || packetProgressFromFormData(doc.formData, item.packetForms);
   item.recommendedWeeklyHours = Number(doc.formData?.carePlanSummary?.recommendedWeeklyHours) || 0;
   return item;
 };
@@ -586,6 +627,9 @@ const getById = async (req, id) => {
 const create = async (req, payload) => {
   const agencyId = getAgencyId(req);
   const summary = syncSummaryFields(payload.formData);
+  const initialPacketForms = Array.isArray(payload.packetForms) && payload.packetForms.length
+    ? normalizePacketForms(payload.packetForms)
+    : await getDefaultPacketFormsForAgency(agencyId);
   let doc;
   let lastError;
   for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -599,7 +643,8 @@ const create = async (req, payload) => {
         assessmentDate: payload.assessmentDate || new Date().toISOString().split('T')[0],
         assessmentTypes: payload.assessmentTypes || [],
         formData: payload.formData,
-        packetProgress: packetProgressFromFormData(payload.formData),
+        packetForms: initialPacketForms,
+        packetProgress: packetProgressFromFormData(payload.formData, initialPacketForms),
         status: payload.status || 'Enquiry',
         clientId: payload.clientId || null,
         ...summary,
@@ -678,9 +723,15 @@ const update = async (req, id, payload) => {
     if (payload[field] !== undefined) doc[field] = payload[field];
   });
 
+  if (payload.packetForms !== undefined) {
+    doc.packetForms = normalizePacketForms(payload.packetForms);
+  }
+
   if (payload.formData) {
     Object.assign(doc, syncSummaryFields(payload.formData));
-    applyPacketProgress(doc);
+  }
+  if (payload.formData || payload.packetForms !== undefined) {
+    doc.packetProgress = packetProgressFromFormData(doc.formData, doc.packetForms);
   }
 
   await doc.save();

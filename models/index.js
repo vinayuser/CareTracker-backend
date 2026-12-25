@@ -17,6 +17,7 @@ module.exports = {
   LeadModel: require('./LeadModel'),
   AgencyCodeCounterModel: require('./AgencyCodeCounterModel'),
   ClientAssessmentModel: require('./ClientAssessmentModel'),
+  AssessmentFormTemplateModel: require('./AssessmentFormTemplateModel'),
   CarePlanModel: require('./CarePlanModel'),
   CarePlanHistoryModel: require('./CarePlanHistoryModel'),
   ClientInsuranceIntakeModel: require('./ClientInsuranceIntakeModel'),

@@ -1,7 +1,13 @@
 const router = require('express').Router();
 const path = require('path');
+const multer = require('multer');
 const Controller = require('../controller');
 const Auth = require('../common/authenticate');
+
+const assessmentFormUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 15 * 1024 * 1024 },
+});
 
 router.get('/openapi/mobile', (req, res) => {
   res.sendFile(path.join(__dirname, '../docs/openapi-mobile.json'));
@@ -172,6 +178,12 @@ router.get('/admin/lms/courses', Auth.authenticate('super_admin'), Controller.Ad
 router.get('/admin/lms/courses/:id/reviews', Auth.authenticate('super_admin'), Controller.AdminLmsController.listCourseReviews);
 router.get('/admin/lms/enrollments', Auth.authenticate('super_admin'), Controller.AdminLmsController.listEnrollments);
 router.get('/admin/lms/certificates', Auth.authenticate('super_admin'), Controller.AdminLmsController.listCertificates);
+router.get('/admin/assessment-forms', Auth.authenticate('super_admin'), Controller.AssessmentFormController.listAdmin);
+router.post('/admin/assessment-forms/extract', Auth.authenticate('super_admin'), assessmentFormUpload.single('file'), Controller.AssessmentFormController.extractFromDocument);
+router.post('/admin/assessment-forms/ai-refine', Auth.authenticate('super_admin'), Controller.AssessmentFormController.aiRefine);
+router.post('/admin/assessment-forms', Auth.authenticate('super_admin'), Controller.AssessmentFormController.createAdmin);
+router.get('/admin/assessment-forms/:id', Auth.authenticate('super_admin'), Controller.AssessmentFormController.getAdminById);
+router.put('/admin/assessment-forms/:id', Auth.authenticate('super_admin'), Controller.AssessmentFormController.updateAdmin);
 router.get('/admin/audit-logs/caregivers', Auth.authenticate('super_admin'), Controller.AdminCaregiverActivityController.getCaregivers);
 router.get('/admin/audit-logs', Auth.authenticate('super_admin'), Controller.AdminCaregiverActivityController.getLogs);
 router.get('/admin/agencies', Auth.authenticate('super_admin'), Controller.AgencyController.getAll);
@@ -357,6 +369,7 @@ router.post('/agency/leads/:id/schedule-assessment', Auth.authenticate('agency_o
 router.post('/agency/leads/:id/create-assessment', Auth.authenticate('agency_owner', 'hr'), Controller.LeadController.createAssessment);
 
 router.get('/agency/assessments/options', Auth.authenticate('agency_owner', 'hr'), Controller.ClientAssessmentController.getOptions);
+router.get('/agency/assessment-forms', Auth.authenticate('agency_owner', 'hr'), Controller.AssessmentFormController.listAgencyAvailable);
 router.get('/agency/assessments/stats', Auth.authenticate('agency_owner', 'hr'), Controller.ClientAssessmentController.getStats);
 router.get('/agency/assessments', Auth.authenticate('agency_owner', 'hr'), Controller.ClientAssessmentController.getAll);
 router.get('/agency/assessments/:id', Auth.authenticate('agency_owner', 'hr'), Controller.ClientAssessmentController.getById);

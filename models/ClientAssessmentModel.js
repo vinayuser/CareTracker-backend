@@ -23,6 +23,16 @@ const ClientAssessmentSchema = new mongoose.Schema(
       saved: { type: Number, default: 0 },
       started: { type: Number, default: 0 },
     },
+    packetForms: [
+      {
+        _id: false,
+        code: { type: String, required: true, trim: true },
+        version: { type: Number, default: 1 },
+        status: { type: String, enum: ['active', 'archived'], default: 'active' },
+        addedAt: { type: Date, default: Date.now },
+        archivedAt: { type: Date, default: null },
+      },
+    ],
   },
   { timestamps: true },
 );

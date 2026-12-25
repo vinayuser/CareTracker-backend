@@ -17,6 +17,7 @@ module.exports = {
   InvitationController: require('./admin/InvitationController'),
   AdminDashboardController: require('./admin/AdminDashboardController'),
   AdminLmsController: require('./admin/AdminLmsController'),
+  AssessmentFormController: require('./admin/AssessmentFormController'),
   AdminCaregiverActivityController: require('./admin/AdminCaregiverActivityController'),
   RegistrationController: require('./registration/RegistrationController'),
   HrStaffController: require('./agency/HrStaffController'),
