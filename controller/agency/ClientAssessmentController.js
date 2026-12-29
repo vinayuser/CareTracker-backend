@@ -51,6 +51,22 @@ module.exports.uploadSignature = async (req, res, next) => {
   }
 };
 
+module.exports.uploadFormFile = async (req, res, next) => {
+  try {
+    if (!req.file) return res.error(400, 'File is required');
+    const uploadsRoot = path.join(__dirname, '../../uploads');
+    const rel = path.relative(uploadsRoot, req.file.path).split(path.sep).join('/');
+    return res.success(constants.MESSAGE.ASSESSMENT.FILE_UPLOADED, {
+      url: `/api/uploads/${rel}`,
+      originalName: req.file.originalname || '',
+      mimeType: req.file.mimetype || '',
+      size: req.file.size || 0,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports.create = async (req, res, next) => {
   try {
     await Validation.ClientAssessment.create.validateAsync(req.body);

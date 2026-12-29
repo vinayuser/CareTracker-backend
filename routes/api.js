@@ -379,6 +379,12 @@ router.post(
   require('../middleware/assessmentSignatureUpload').uploadSignature,
   Controller.ClientAssessmentController.uploadSignature,
 );
+router.post(
+  '/agency/assessments/files',
+  Auth.authenticate('agency_owner', 'hr'),
+  require('../middleware/assessmentFormFileUpload').uploadFormFile,
+  Controller.ClientAssessmentController.uploadFormFile,
+);
 router.post('/agency/assessments', Auth.authenticate('agency_owner', 'hr'), Controller.ClientAssessmentController.create);
 router.put('/agency/assessments/:id', Auth.authenticate('agency_owner', 'hr'), Controller.ClientAssessmentController.update);
 router.delete('/agency/assessments/:id', Auth.authenticate('agency_owner', 'hr'), Controller.ClientAssessmentController.remove);

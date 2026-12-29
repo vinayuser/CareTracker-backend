@@ -19,6 +19,10 @@ const MODULE_GROUPS = [
     ],
   },
   {
+    title: 'Custom Form Generation',
+    keys: ['ADMIN_ASSESSMENT_FORMS'],
+  },
+  {
     title: 'Finance',
     keys: [
       'ADMIN_BILLING_CLAIMS',
@@ -52,6 +56,7 @@ const MODULE_LABELS = {
   ADMIN_CAREGIVERS: 'Caregivers',
   ADMIN_SCHEDULES: 'Schedules',
   ADMIN_EVV_COMPLIANCE: 'EVV & Compliance',
+  ADMIN_ASSESSMENT_FORMS: 'Custom Form Generation',
   ADMIN_MEDICAID: 'Medicaid',
   ADMIN_BILLING_CLAIMS: 'Billing & Claims',
   ADMIN_FINANCE: 'Finance',

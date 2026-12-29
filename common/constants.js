@@ -198,6 +198,7 @@ module.exports = {
       NOT_FOUND: 'Client assessment not found',
       ALREADY_ACCEPTED: 'This assessment has already been accepted',
       SIGNATURE_UPLOADED: 'Signature uploaded successfully',
+      FILE_UPLOADED: 'File uploaded successfully',
     },
     INSURANCE_INTAKE: {
       CREATED: 'Insurance intake saved successfully',

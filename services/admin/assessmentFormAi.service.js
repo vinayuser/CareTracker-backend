@@ -9,7 +9,18 @@ const ALLOWED_FIELD_TYPES = new Set([
   'radio',
   'checkbox',
   'signature',
+  'file',
 ]);
+
+const FIELD_TYPE_ALIASES = {
+  upload: 'file',
+  attachment: 'file',
+  document: 'file',
+  file_upload: 'file',
+  image: 'file',
+};
+
+const looksLikeFileField = (label, key) => /attach|upload|supporting (file|document)|scan of|copy of/i.test(`${label || ''} ${key || ''}`);
 
 const slugKey = (value, fallback) => {
   const cleaned = String(value || '')
@@ -28,9 +39,11 @@ const normalizeFormSchema = (raw = {}) => {
   const sections = inputSections.map((sec, sIdx) => {
     const rawFields = Array.isArray(sec?.fields) ? sec.fields : [];
     const fields = rawFields.map((f, fIdx) => {
-      const type = ALLOWED_FIELD_TYPES.has(String(f?.type || '').toLowerCase())
-        ? String(f.type).toLowerCase()
-        : 'text';
+      const rawType = String(f?.type || '').toLowerCase().trim();
+      let type = ALLOWED_FIELD_TYPES.has(rawType)
+        ? rawType
+        : (FIELD_TYPE_ALIASES[rawType] || 'text');
+      if (type === 'text' && looksLikeFileField(f?.label, f?.key)) type = 'file';
       let key = slugKey(f?.key || f?.label, `field_${sIdx + 1}_${fIdx + 1}`);
       let suffix = 2;
       while (usedKeys.has(key)) {
@@ -54,7 +67,12 @@ const normalizeFormSchema = (raw = {}) => {
         options: ['select', 'radio', 'checkbox'].includes(type) && options.length === 0
           ? ['Yes', 'No']
           : options,
-        fullWidth: Boolean(f?.fullWidth || type === 'textarea' || type === 'signature'),
+        width: (() => {
+          if (type === 'textarea' || type === 'signature' || type === 'file' || f?.fullWidth || f?.width === 'full') return 'full';
+          if (f?.width === 'third') return 'third';
+          return 'half';
+        })(),
+        fullWidth: Boolean(f?.fullWidth || f?.width === 'full' || type === 'textarea' || type === 'signature' || type === 'file'),
       };
     });
 
@@ -166,10 +184,11 @@ const SCHEMA_GUIDE = `Return ONLY valid JSON with this exact shape:
         {
           "key": "snake_case_key",
           "label": "Field label",
-          "type": "text | textarea | number | date | select | radio | checkbox | signature",
+          "type": "text | textarea | number | date | select | radio | checkbox | signature | file",
           "required": false,
           "placeholder": "",
           "options": ["Only for select, radio, checkbox"],
+          "width": "half | third | full",
           "fullWidth": false
         }
       ]
@@ -185,7 +204,7 @@ const extractFormFromDocument = async (file) => {
 
   const clipped = rawText.slice(0, 18000);
   const aiResult = await callGroqJson({
-    systemPrompt: `You convert homecare / healthcare assessment documents into clean, fillable web form schemas. Group related fields into logical sections. Use "signature" type for signature lines, "date" for dates, "radio" for Yes/No or single-choice items, "checkbox" for multi-select lists, "textarea" for long notes/comments, and "text" for short inputs. ${SCHEMA_GUIDE}`,
+    systemPrompt: `You convert homecare / healthcare assessment documents into clean, fillable web form schemas. Group related fields into logical sections. Use "signature" type for signature lines, "date" for dates, "radio" for Yes/No or single-choice items, "checkbox" for multi-select lists, "textarea" for long notes/comments, "file" when the form asks to attach, upload, or enclose a document/photo, and "text" for short inputs. ${SCHEMA_GUIDE}`,
     userPrompt: `File name: ${file.originalname || 'form'}\n\nDocument text:\n${clipped}`,
   });
 
@@ -210,7 +229,7 @@ const refineFormWithAi = async ({ schema, instruction, title = '', description =
 
   const current = normalizeFormSchema(schema);
   const aiResult = await callGroqJson({
-    systemPrompt: `You update an existing homecare assessment form JSON schema based on the admin's instruction. Keep existing sections and fields unless the instruction asks to change, add, reorder, or remove them. ${SCHEMA_GUIDE}`,
+    systemPrompt: `You update an existing homecare assessment form JSON schema based on the admin's instruction. Keep existing sections and fields unless the instruction asks to change, add, reorder, or remove them. Use "file" for upload/attachment fields. ${SCHEMA_GUIDE}`,
     userPrompt: `Current form:\n${JSON.stringify({ title, description, ...current }, null, 2)}\n\nAdmin instruction:\n${prompt}`,
   });
 
