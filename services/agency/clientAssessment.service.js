@@ -218,7 +218,10 @@ const formatAssessmentListItem = (doc, req = null) => {
       started: Number(doc.packetProgress.started) || 0,
     }
     : null;
-  const computedProgress = packetProgressFromFormData(doc.formData || { formMeta: doc.formMeta });
+  const computedProgress = packetProgressFromFormData(
+    doc.formData || { formMeta: doc.formMeta },
+    doc.packetForms,
+  );
   item.packetProgress = (computedProgress.saved || computedProgress.started)
     ? computedProgress
     : (storedProgress || computedProgress);
@@ -230,7 +233,7 @@ const formatAssessmentListItem = (doc, req = null) => {
 };
 
 const applyPacketProgress = (doc) => {
-  doc.packetProgress = packetProgressFromFormData(doc.formData);
+  doc.packetProgress = packetProgressFromFormData(doc.formData, doc.packetForms);
   return doc;
 };
 
